@@ -1850,12 +1850,6 @@ function SubscriptionsView({
             每份 YAML 都具备独立 URL、状态与归属信息。
           </Text>
         </div>
-        <div className="hero-pulse">
-          <span />
-          <span />
-          <span />
-          <Text>所有节点正常</Text>
-        </div>
       </Card>
       <div className="subscription-grid">
         {loading

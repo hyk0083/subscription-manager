@@ -557,20 +557,6 @@ body {
 .subscription-hero h3 {
   margin: 8px 0 6px;
 }
-.hero-pulse {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  color: #e4f1ff;
-}
-.hero-pulse span {
-  display: block;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: #71f0b5;
-  box-shadow: 0 0 0 4px #71f0b528;
-}
 .subscription-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(285px, 1fr));
@@ -846,9 +832,6 @@ body {
   .subscription-hero {
     display: block;
   }
-  .hero-pulse {
-    margin-top: 18px;
-  }
   .profile-name {
     display: none;
   }
@@ -941,13 +924,6 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 24px;
-}
-.hero-pulse {
-  flex: 0 0 auto;
-  white-space: nowrap;
-}
-.hero-pulse .ant-typography {
-  white-space: nowrap;
 }
 .subscription-grid {
   grid-template-columns: minmax(0, 1fr);
@@ -1067,9 +1043,6 @@ body {
 @media (max-width: 760px) {
   .subscription-hero .ant-card-body {
     display: block;
-  }
-  .hero-pulse {
-    margin-top: 18px;
   }
   .subscription-list-card {
     grid-template-columns: 1fr;
