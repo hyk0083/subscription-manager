@@ -1,0 +1,1 @@
+ALTER TYPE "SubscriptionFormat" ADD VALUE IF NOT EXISTS 'UNIVERSAL';

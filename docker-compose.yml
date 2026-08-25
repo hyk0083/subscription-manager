@@ -1,0 +1,59 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: subscription-manager-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-subscription_manager}
+      POSTGRES_USER: ${POSTGRES_USER:-subscription_manager}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-subscription_manager_dev}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  server:
+    build:
+      context: .
+      dockerfile: apps/server/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-subscription_manager}:${POSTGRES_PASSWORD:-subscription_manager_dev}@postgres:5432/${POSTGRES_DB:-subscription_manager}?schema=public
+      JWT_SECRET: ${JWT_SECRET:-replace-this-in-development}
+      SUBSCRIPTION_DOMAIN: ${SUBSCRIPTION_DOMAIN:-localhost:8081}
+      SUBSCRIPTION_SCHEME: ${SUBSCRIPTION_SCHEME:-http}
+      TRUST_PROXY: "true"
+      AIRPORT_ENCRYPTION_KEY: ${AIRPORT_ENCRYPTION_KEY:-development-airport-encryption-key}
+      NODE_FINGERPRINT_SECRET: ${NODE_FINGERPRINT_SECRET:-development-node-fingerprint-key}
+      AIRPORT_SYNC_TIMEOUT_MS: ${AIRPORT_SYNC_TIMEOUT_MS:-15000}
+      AIRPORT_SYNC_MAX_BYTES: ${AIRPORT_SYNC_MAX_BYTES:-5242880}
+      AIRPORT_SYNC_MAX_REDIRECTS: ${AIRPORT_SYNC_MAX_REDIRECTS:-3}
+      AIRPORT_DOH_ENDPOINT: ${AIRPORT_DOH_ENDPOINT:-https://cloudflare-dns.com/dns-query}
+      PORT: 3000
+    depends_on:
+      postgres:
+        condition: service_healthy
+    expose:
+      - "3000"
+    volumes:
+      - uploads_data:/app/uploads
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    depends_on:
+      - server
+    environment:
+      PORT: 80
+      BACKEND_URL: http://server:3000
+    ports:
+      - "8081:80"
+
+volumes:
+  postgres_data:
+  uploads_data:

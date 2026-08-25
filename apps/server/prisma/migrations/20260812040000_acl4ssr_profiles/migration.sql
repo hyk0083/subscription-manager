@@ -1,0 +1,3 @@
+ALTER TABLE "PolicyGroup"
+  ADD COLUMN "groupRefs" JSONB,
+  ADD COLUMN "isFinal" BOOLEAN NOT NULL DEFAULT false;

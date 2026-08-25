@@ -1,0 +1,6 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": { "jsx": "react-jsx", "allowImportingTsExtensions": true },
+  "include": ["src", "vite.config.ts"],
+  "exclude": ["src/**/*.spec.ts"]
+}

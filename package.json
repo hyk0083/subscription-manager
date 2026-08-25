@@ -1,0 +1,16 @@
+{
+  "name": "subscription-manager",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Open-source proxy subscription management platform",
+  "packageManager": "npm@11.6.2",
+  "workspaces": ["apps/*", "packages/*"],
+  "scripts": {
+    "dev": "npm run dev --workspaces --if-present",
+    "build": "npm run build --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "db:generate": "npm run prisma:generate -w @subscription-manager/server",
+    "db:migrate": "npm run prisma:migrate -w @subscription-manager/server"
+  }
+}
