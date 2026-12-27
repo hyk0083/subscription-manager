@@ -77,6 +77,7 @@ import { isHttpSubscriptionUrl } from "./airport-url.ts";
 import { preparePolicyGroupFlows } from "./policy-group-flows.ts";
 import "./styles.css";
 import { remainingTrafficBytes, usageProgress } from "./airport-usage.ts";
+import { RoutingPage } from "./RoutingPage";
 
 const { Header, Sider, Content } = Layout;
 const { Dragger } = Upload;
@@ -114,6 +115,19 @@ const syncIntervalLabel = (minutes?: number) => {
 };
 
 type Role = "ADMIN" | "USER";
+type DeviceClient = "OPENCLASH" | "CLASH_VERGE" | "SURGE_MAC" | "SURGE_IOS" | "STASH" | "SHADOWROCKET";
+type DeviceProfile = {
+  id: string;
+  userId: string;
+  username: string;
+  name: string;
+  client: DeviceClient;
+  enabled: boolean;
+  enableVless?: boolean;
+  url: string;
+  sourceGroups?: Array<{ airportId: string; group: string }>;
+  updatedAt: string;
+};
 type User = {
   id: string;
   username: string;
@@ -134,6 +148,15 @@ type Subscription = {
   status?: "ACTIVE" | "DISABLED";
   renderMode?: "LEGACY_FILE" | "NODE_POOL";
   stats?: Stats;
+  client?: DeviceClient;
+};
+type AssignedNode = { id: string; name: string; protocol: string; region?: string | null };
+type AssignedSource = {
+  id: string;
+  name: string;
+  updatedAt?: string;
+  nodeCount: number;
+  nodes: AssignedNode[];
 };
 type FlowRule = {
   id?: string;
@@ -216,6 +239,7 @@ type Airport = {
   subscribeUrl: string;
   status: "ACTIVE" | "SYNCING" | "ERROR" | "DISABLED";
   remark?: string;
+  deletedAt?: string | null;
   syncIntervalMinutes: number;
   nodeCount: number;
   regions?: string[];
@@ -483,10 +507,12 @@ function Console({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [users, setUsers] = useState<User[]>([]);
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
+  const [deviceProfiles, setDeviceProfiles] = useState<DeviceProfile[]>([]);
   const [airports, setAirports] = useState<Airport[]>([]);
   const [poolNodes, setPoolNodes] = useState<PoolNode[]>([]);
   const [activities, setActivities] = useState<SubscriptionActivity[]>([]);
   const [regionDistribution, setRegionDistribution] = useState<RegionDistribution[]>([]);
+  const [assignedSources, setAssignedSources] = useState<AssignedSource[]>([]);
   const [loading, setLoading] = useState(true);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [nodePoolCreateOpen, setNodePoolCreateOpen] = useState(false);
@@ -511,6 +537,7 @@ function Console({ user, onLogout }: { user: User; onLogout: () => void }) {
           nextAirports,
           nextNodes,
           nextRegionDistribution,
+          nextDeviceProfiles,
         ] = await Promise.all([
           request<User[]>("/users"),
           request<Subscription[]>("/subscriptions"),
@@ -518,6 +545,7 @@ function Console({ user, onLogout }: { user: User; onLogout: () => void }) {
           request<Airport[]>("/airports"),
           request<Paged<PoolNode>>("/proxy-nodes?pageSize=100"),
           request<RegionDistribution[]>("/subscriptions/region-distribution"),
+          request<DeviceProfile[]>("/devices"),
         ]);
         setUsers(nextUsers);
         setSubscriptions(nextSubscriptions);
@@ -525,15 +553,18 @@ function Console({ user, onLogout }: { user: User; onLogout: () => void }) {
         setAirports(nextAirports);
         setPoolNodes(nextNodes.items);
         setRegionDistribution(nextRegionDistribution);
+        setDeviceProfiles(nextDeviceProfiles);
       } else {
-        const [nextSubscriptions, nextActivities, nextRegionDistribution] = await Promise.all([
+        const [nextSubscriptions, nextActivities, nextRegionDistribution, nextAssignedSources] = await Promise.all([
           request<Subscription[]>("/subscriptions/mine"),
           request<SubscriptionActivity[]>("/subscriptions/activities"),
           request<RegionDistribution[]>("/subscriptions/region-distribution"),
+          request<AssignedSource[]>("/airports/mine"),
         ]);
         setSubscriptions(nextSubscriptions);
         setActivities(nextActivities);
         setRegionDistribution(nextRegionDistribution);
+        setAssignedSources(nextAssignedSources);
       }
     } catch (error) {
       message.error((error as Error).message);
@@ -606,7 +637,6 @@ function Console({ user, onLogout }: { user: User; onLogout: () => void }) {
           },
           { key: "airports", icon: <GlobalOutlined />, label: "机场管理" },
           { key: "nodes", icon: <DatabaseOutlined />, label: "节点资源池" },
-          { key: "rules", icon: <SettingOutlined />, label: "规则管理" },
         ]
       : [
           {
@@ -614,7 +644,9 @@ function Console({ user, onLogout }: { user: User; onLogout: () => void }) {
             icon: <AppstoreOutlined />,
             label: "我的订阅",
           },
+          { key: "my-nodes", icon: <DatabaseOutlined />, label: "我的节点" },
         ]),
+    { key: "rules", icon: <SettingOutlined />, label: isAdmin ? "规则管理" : "我的规则" },
     { key: "settings", icon: <SettingOutlined />, label: "系统设置" },
   ];
   const userMenu: MenuProps = {
@@ -639,6 +671,20 @@ function Console({ user, onLogout }: { user: User; onLogout: () => void }) {
   };
   const subscriptionStats = (item: Subscription) =>
     item.stats || statsCache[item.id];
+  const dashboardSubscriptions: Subscription[] = isAdmin
+    ? [
+        ...deviceProfiles.map((device) => ({
+          id: device.id,
+          name: device.name,
+          url: device.url,
+          client: device.client,
+          status: device.enabled ? "ACTIVE" as const : "DISABLED" as const,
+          createdAt: device.updatedAt,
+          updatedAt: device.updatedAt,
+        })),
+        ...subscriptions,
+      ]
+    : subscriptions;
   const activityLabel: Record<SubscriptionActivity["type"], string> = {
     CREATED: "已创建",
     UPDATED: "已更新",
@@ -657,12 +703,13 @@ function Console({ user, onLogout }: { user: User; onLogout: () => void }) {
     subscriptions: [
       isAdmin ? "订阅管理" : "我的订阅",
       isAdmin
-        ? "上传、分配并安全地分发 YAML 订阅。"
+        ? "优先管理独立设备配置，并保留传统 YAML 与节点池订阅。"
         : "查看并复制属于你的私有订阅地址。",
     ],
-    airports: ["机场管理", "维护第三方订阅来源并手动同步节点资源。"],
+    "my-nodes": ["我的节点", "查看已启用设备配置中的可用节点。"],
+    airports: ["机场管理", "统一按 Mihomo（Clash Meta）导入并同步第三方订阅。"],
     nodes: ["节点资源池", "统一管理机场、YAML 与手动添加的节点资源。"],
-    rules: ["规则管理", "维护可复用的策略分组与分流规则，并关联到节点池订阅。"],
+    rules: [isAdmin ? "规则管理" : "我的规则", isAdmin ? "维护公共规则与传统节点池规则方案。" : "维护应用到个人设备配置的域名规则。"],
     settings: ["系统设置", "平台运行状态和部署信息。"],
   };
   const navigate = (key: string) => {
@@ -762,32 +809,16 @@ function Console({ user, onLogout }: { user: User; onLogout: () => void }) {
                 创建用户
               </Button>
             )}
-            {page === "subscriptions" && isAdmin && (
-              <Space>
-                <Button
-                  icon={<DatabaseOutlined />}
-                  onClick={() => setNodePoolCreateOpen(true)}
-                >
-                  从节点池创建
-                </Button>
-                <Button
-                  type="primary"
-                  icon={<CloudUploadOutlined />}
-                  onClick={() => setUploadOpen(true)}
-                >
-                  上传订阅
-                </Button>
-              </Space>
-            )}
           </div>
           {page === "dashboard" && (
             <DashboardView
               users={users}
-              subscriptions={subscriptions}
+              subscriptions={dashboardSubscriptions}
               isAdmin={isAdmin}
               statsFor={subscriptionStats}
               activities={recentActivities}
               regions={regionDistribution}
+              assignedSources={assignedSources}
               onNavigate={setPage}
               onCopy={copy}
             />
@@ -796,12 +827,13 @@ function Console({ user, onLogout }: { user: User; onLogout: () => void }) {
             <UsersView
               users={users}
               subscriptions={subscriptions}
+              devices={deviceProfiles}
               loading={loading}
               onEdit={setEditUser}
               onRefresh={refresh}
             />
           )}
-          {page === "subscriptions" && (
+          {page === "subscriptions" && !isAdmin && (
             <SubscriptionsView
               items={subscriptions}
               users={users}
@@ -814,7 +846,21 @@ function Console({ user, onLogout }: { user: User; onLogout: () => void }) {
                 setEditSubscriptionTab(tab);
                 setEditSubscription(item);
               }}
+              onViewNodes={() => setPage("my-nodes")}
+              onManageRules={() => setPage("rules")}
             />
+          )}
+          {page === "subscriptions" && isAdmin && (
+            <AdminSubscriptionsView
+              devices={<DevicesView users={users} airports={airports} onChanged={refresh} />}
+              traditional={<SubscriptionsView items={subscriptions.filter((item) => !item.client)} users={users} isAdmin loading={loading} statsFor={subscriptionStats} onCopy={copy} onRefresh={refresh} onEdit={(item, tab = "basic") => { setEditSubscriptionTab(tab); setEditSubscription(item); }} onViewNodes={() => undefined} onManageRules={() => setPage("rules")} />}
+              onCreateNodePool={() => setNodePoolCreateOpen(true)}
+              onUpload={() => setUploadOpen(true)}
+              onManageRules={() => setPage("rules")}
+            />
+          )}
+          {page === "my-nodes" && !isAdmin && (
+            <MyNodesView sources={assignedSources} loading={loading} />
           )}
           {page === "airports" && isAdmin && (
             <AirportsView
@@ -830,7 +876,7 @@ function Console({ user, onLogout }: { user: User; onLogout: () => void }) {
               onRefresh={refresh}
             />
           )}
-          {page === "rules" && isAdmin && <RuleSetsView />}
+          {page === "rules" && <RoutingPage isAdmin={isAdmin} request={request} onChanged={refresh} legacy={isAdmin ? <RuleSetsView /> : undefined} />}
           {page === "settings" && <SettingsView />}
         </Content>
       </Layout>
@@ -892,6 +938,7 @@ function DashboardView({
   statsFor,
   activities,
   regions,
+  assignedSources,
   onNavigate,
   onCopy,
 }: {
@@ -901,24 +948,29 @@ function DashboardView({
   statsFor: (item: Subscription) => Stats | undefined;
   activities: { title: string; time: string; icon: React.ReactNode }[];
   regions: RegionDistribution[];
+  assignedSources: AssignedSource[];
   onNavigate: (page: string) => void;
   onCopy: (url: string) => void;
 }) {
   const activeUsers = users.filter((item) => item.status === "ACTIVE").length;
+  const deviceSubscriptions = subscriptions.filter((item) => item.client).length;
+  const assignedNodeCount = new Set(
+    assignedSources.flatMap((source) => source.nodes.map((node) => node.id)),
+  ).size;
   return (
     <>
       <Row gutter={[16, 16]} className="metric-row">
         <MetricCard
-          title={isAdmin ? "用户数量" : "已分配订阅"}
+          title={isAdmin ? "用户数量" : "可用配置"}
           value={isAdmin ? users.length : subscriptions.length}
           prefix={<TeamOutlined />}
-          trend={isAdmin ? `${activeUsers} 位活跃` : "可安全访问"}
+          trend={isAdmin ? `${activeUsers} 位活跃` : `${deviceSubscriptions} 个设备配置 · ${subscriptions.length - deviceSubscriptions} 个普通订阅`}
         />
         <MetricCard
-          title="订阅数量"
-          value={subscriptions.length}
-          prefix={<FileTextOutlined />}
-          trend="全部服务"
+          title={isAdmin ? "配置数量" : "可用节点"}
+          value={isAdmin ? subscriptions.length : assignedNodeCount}
+          prefix={isAdmin ? <FileTextOutlined /> : <DatabaseOutlined />}
+          trend={isAdmin ? `${deviceSubscriptions} 个设备配置 · ${subscriptions.length - deviceSubscriptions} 个传统订阅` : `${assignedSources.length} 个设备配置`}
         />
         <MetricCard
           title="今日访问"
@@ -953,6 +1005,7 @@ function DashboardView({
                       item={item}
                       stats={statsFor(item)}
                       onCopy={onCopy}
+                      onViewNodes={item.client && !isAdmin ? () => onNavigate("my-nodes") : undefined}
                     />
                   </Col>
                 ))}
@@ -1101,15 +1154,138 @@ function SectionTitle({ eyebrow, title }: { eyebrow: string; title: string }) {
   );
 }
 
+type VisibleAssignedNode = AssignedNode & { sources: Array<{ id: string; name: string }> };
+
+function MyNodesView({ sources, loading }: { sources: AssignedSource[]; loading: boolean }) {
+  const [search, setSearch] = useState("");
+  const [sourceId, setSourceId] = useState("ALL");
+  const [protocol, setProtocol] = useState("ALL");
+  const [region, setRegion] = useState("ALL");
+  const nodes = useMemo(() => {
+    const byId = new Map<string, VisibleAssignedNode>();
+    for (const source of sources) {
+      for (const node of source.nodes || []) {
+        const existing = byId.get(node.id);
+        if (existing) {
+          if (!existing.sources.some((item) => item.id === source.id))
+            existing.sources.push({ id: source.id, name: source.name });
+        } else {
+          byId.set(node.id, {
+            ...node,
+            region: node.region || "其他",
+            sources: [{ id: source.id, name: source.name }],
+          });
+        }
+      }
+    }
+    return [...byId.values()].sort((left, right) => left.name.localeCompare(right.name, "zh-CN"));
+  }, [sources]);
+  const protocols = useMemo(
+    () => [...new Set(nodes.map((node) => node.protocol))].sort(),
+    [nodes],
+  );
+  const regions = useMemo(
+    () => [...new Set(nodes.map((node) => node.region || "其他"))].sort((a, b) => a.localeCompare(b, "zh-CN")),
+    [nodes],
+  );
+  const filtered = useMemo(() => {
+    const keyword = search.trim().toLocaleLowerCase();
+    return nodes.filter((node) =>
+      (sourceId === "ALL" || node.sources.some((source) => source.id === sourceId)) &&
+      (protocol === "ALL" || node.protocol === protocol) &&
+      (region === "ALL" || (node.region || "其他") === region) &&
+      (!keyword || `${node.name} ${node.protocol} ${node.region || "其他"} ${node.sources.map((source) => source.name).join(" ")}`.toLocaleLowerCase().includes(keyword)),
+    );
+  }, [nodes, protocol, region, search, sourceId]);
+  const columns: TableColumnsType<VisibleAssignedNode> = [
+    { title: "节点", dataIndex: "name", render: (name) => <Text strong>{name}</Text> },
+    { title: "协议", dataIndex: "protocol", width: 130, render: (value) => <Tag color="blue">{String(value).toUpperCase()}</Tag> },
+    { title: "地区", dataIndex: "region", width: 140, render: (value) => <Tag color={value === "其他" ? undefined : "cyan"}>{value || "其他"}</Tag> },
+    {
+      title: "设备配置",
+      dataIndex: "sources",
+      render: (nodeSources: VisibleAssignedNode["sources"]) => (
+        <Space size={[4, 4]} wrap>
+          {nodeSources.map((source) => <Tag key={source.id}>{source.name}</Tag>)}
+        </Space>
+      ),
+    },
+  ];
+  return (
+    <>
+      <Card className="section-card assigned-source-card" title={<SectionTitle eyebrow="DEVICE SOURCES" title="设备节点来源" />}>
+        {loading ? <Spin /> : sources.length ? (
+          <Row gutter={[12, 12]}>
+            {sources.map((source) => (
+              <Col xs={24} sm={12} xl={8} key={source.id}>
+                <Card size="small" hoverable onClick={() => setSourceId(source.id)}>
+                  <Space direction="vertical" size={2}>
+                    <Text strong>{source.name}</Text>
+                    <Text type="secondary">{source.nodeCount ?? source.nodes.length} 个节点</Text>
+                    <Text type="secondary">{source.updatedAt ? `更新于 ${formatDate(source.updatedAt)}` : "已随设备配置生成"}</Text>
+                  </Space>
+                </Card>
+              </Col>
+            ))}
+          </Row>
+        ) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="已启用设备配置中暂无节点" />}
+      </Card>
+      <Card className="section-card table-card" styles={{ body: { padding: 0 } }}>
+        <div className="my-nodes-toolbar">
+          <Input
+            allowClear
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            prefix={<DatabaseOutlined />}
+            placeholder="搜索节点、协议、地区或设备"
+          />
+          <Select
+            value={sourceId}
+            onChange={setSourceId}
+            options={[{ value: "ALL", label: `全部设备 (${nodes.length})` }, ...sources.map((source) => ({ value: source.id, label: `${source.name} (${source.nodeCount ?? source.nodes.length})` }))]}
+          />
+          <Select
+            value={protocol}
+            onChange={setProtocol}
+            options={[{ value: "ALL", label: "全部协议" }, ...protocols.map((value) => ({ value, label: value.toUpperCase() }))]}
+          />
+          <Select
+            value={region}
+            onChange={setRegion}
+            options={[{ value: "ALL", label: "全部地区" }, ...regions.map((value) => ({ value, label: value }))]}
+          />
+          <div className="my-nodes-actions">
+            {/* Device-source import controls can be inserted here when the import workflow is enabled. */}
+          </div>
+        </div>
+        <Table<VisibleAssignedNode>
+          rowKey="id"
+          loading={loading}
+          dataSource={filtered}
+          columns={columns}
+          pagination={{ defaultPageSize: 20, pageSizeOptions: [20, 50, 100], showSizeChanger: true, showTotal: (total) => `显示 ${total} / ${nodes.length} 个节点` }}
+          scroll={{ x: 720 }}
+          locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={nodes.length ? "没有符合筛选条件的节点" : "暂无可用节点"} /> }}
+        />
+      </Card>
+    </>
+  );
+}
+
 function SubscriptionCard({
   item,
   stats,
   onCopy,
+  onViewNodes,
 }: {
   item: Subscription;
   stats?: Stats;
   onCopy: (url: string) => void;
+  onViewNodes?: () => void;
 }) {
+  const copyUrl = () => item.client
+    ? copyDeviceCredential(item.url, item.name)
+    : onCopy(item.url);
   return (
     <Card className="subscription-card" size="small">
       <div className="subscription-card-head">
@@ -1117,9 +1293,12 @@ function SubscriptionCard({
           <Text strong>{item.name}</Text>
           <div>
             <Tag color="success">{item.status || "ACTIVE"}</Tag>
+            {item.client && <Tag color="blue">{deviceClientLabels[item.client]}</Tag>}
           </div>
         </div>
-        <Button type="text" shape="circle" icon={<MoreOutlined />} />
+        {item.client
+          ? onViewNodes && <Button type="text" shape="circle" icon={<DatabaseOutlined />} aria-label="查看可用节点" onClick={onViewNodes} />
+          : <Button type="text" shape="circle" icon={<MoreOutlined />} />}
       </div>
       <div className="subscription-stats">
         <div>
@@ -1136,7 +1315,7 @@ function SubscriptionCard({
         </div>
       </div>
       <Text className="subscription-url" ellipsis>
-        {item.url}
+        {item.client ? maskedDeviceUrl(item.url) : item.url}
       </Text>
       <div className="subscription-card-footer">
         <Text type="secondary">
@@ -1146,7 +1325,7 @@ function SubscriptionCard({
           size="small"
           type="link"
           icon={<CopyOutlined />}
-          onClick={() => onCopy(item.url)}
+          onClick={() => void copyUrl()}
         >
           复制地址
         </Button>
@@ -1155,15 +1334,402 @@ function SubscriptionCard({
   );
 }
 
+const deviceClientLabels: Record<DeviceClient, string> = {
+  OPENCLASH: "Home OpenClash / Mihomo",
+  CLASH_VERGE: "Clash Verge",
+  SURGE_MAC: "Surge Mac",
+  SURGE_IOS: "Surge iOS",
+  STASH: "Stash",
+  SHADOWROCKET: "Shadowrocket",
+};
+
+const maskedDeviceUrl = (url: string) => {
+  try {
+    const parsed = new URL(url);
+    const parts = parsed.pathname.split("/");
+    const token = parts.at(-1) || "";
+    parts[parts.length - 1] = token.length > 14
+      ? `${token.slice(0, 8)}…${token.slice(-4)}`
+      : "••••••••";
+    return `${parsed.origin}${parts.join("/")}`;
+  } catch {
+    return "••••••••";
+  }
+};
+
+const copyDeviceCredential = async (url: string, deviceName: string) => {
+  if (window.isSecureContext && navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(url);
+      message.success(`已复制 ${deviceName} 的设备链接`);
+      return;
+    } catch {
+      // Continue with the local selection fallback below.
+    }
+  }
+  const input = document.createElement("textarea");
+  input.value = url;
+  input.readOnly = true;
+  input.style.position = "fixed";
+  input.style.left = "-9999px";
+  input.style.opacity = "0";
+  document.body.appendChild(input);
+  input.select();
+  let copied = false;
+  try {
+    copied = document.execCommand("copy");
+  } catch {
+    copied = false;
+  }
+  input.remove();
+  if (copied) {
+    message.success(`已复制 ${deviceName} 的设备链接`);
+    return;
+  }
+  Modal.info({
+    title: `手动复制 ${deviceName} 的设备链接`,
+    width: 620,
+    okText: "关闭",
+    content: (
+      <div style={{ marginTop: 14 }}>
+        <Alert
+          type="warning"
+          showIcon
+          message="此链接等同访问凭证，请勿发送给其他人。"
+          style={{ marginBottom: 12 }}
+        />
+        <Input.TextArea
+          readOnly
+          autoFocus
+          rows={3}
+          value={url}
+          onFocus={(event) => event.currentTarget.select()}
+        />
+      </div>
+    ),
+  });
+};
+
+function DeviceProfileEditor({
+  open,
+  item,
+  users,
+  airports,
+  onClose,
+  onSaved,
+}: {
+  open: boolean;
+  item: DeviceProfile | null;
+  users: User[];
+  airports: Airport[];
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const [form] = Form.useForm();
+  const selectedClient = Form.useWatch("client", form);
+  const [saving, setSaving] = useState(false);
+  const editing = Boolean(item);
+  useEffect(() => {
+    if (!open) return;
+    form.setFieldsValue({
+      userId: item?.userId,
+      name: item?.name,
+      client: item?.client,
+      template: undefined,
+      enabled: item?.enabled ?? false,
+      enableVless: item?.enableVless ?? item?.client === "SURGE_MAC",
+      sourceGroups: item?.sourceGroups || [],
+    });
+  }, [open, item, form]);
+  const submit = async () => {
+    const values = await form.validateFields();
+    const payload: Record<string, unknown> = {};
+    payload.name = values.name.trim();
+    if (editing) payload.enabled = Boolean(values.enabled);
+    payload.enableVless = Boolean(values.enableVless);
+    if (values.template?.trim()) payload.template = values.template;
+    payload.sourceGroups = (values.sourceGroups || []).map((binding: { airportId: string; group: string }) => ({
+      airportId: binding.airportId,
+      group: binding.group.trim(),
+    }));
+    if (!editing) {
+      payload.userId = values.userId;
+      payload.client = values.client;
+      payload.rules = [];
+    }
+    setSaving(true);
+    try {
+      await request(editing ? `/devices/${item!.id}` : "/devices", {
+        method: editing ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      message.success(editing ? "设备配置已更新" : "设备配置已创建，默认保持停用");
+      onSaved();
+    } catch (error) {
+      message.error((error as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  };
+  return (
+    <Modal
+      open={open}
+      width={760}
+      title={editing ? `编辑设备 · ${item?.name}` : "创建设备配置"}
+      okText={editing ? "保存配置" : "创建草稿"}
+      cancelText="取消"
+      confirmLoading={saving}
+      onCancel={onClose}
+      onOk={() => void submit()}
+      destroyOnHidden
+    >
+      <Alert
+        type="warning"
+        showIcon
+        message="设备链接等同访问凭证"
+        description="请为每台设备使用独立链接。链接泄露后可单独轮换，不会影响其他设备。"
+        style={{ marginBottom: 18 }}
+      />
+      <Form form={form} layout="vertical" requiredMark={false}>
+          <Row gutter={16}>
+            {!editing && (
+              <Col xs={24} md={12}>
+                <Form.Item name="userId" label="所属用户" rules={[{ required: true, message: "请选择用户" }]}>
+                  <Select
+                    placeholder="选择用户"
+                    options={users.map((user) => ({ label: user.username, value: user.id }))}
+                  />
+                </Form.Item>
+              </Col>
+            )}
+            <Col xs={24} md={editing ? 24 : 12}>
+              <Form.Item name="name" label="设备名称" rules={[{ required: true, message: "请输入设备名称" }]}>
+                <Input placeholder="例如 家庭路由器" />
+              </Form.Item>
+            </Col>
+            {!editing && (
+              <Col xs={24} md={12}>
+                <Form.Item name="client" label="客户端" rules={[{ required: true, message: "请选择客户端" }]}>
+                  <Select
+                    placeholder="选择客户端"
+                    options={Object.entries(deviceClientLabels).map(([value, label]) => ({ value, label }))}
+                    onChange={(client: DeviceClient) => form.setFieldValue("enableVless", client === "SURGE_MAC")}
+                  />
+                </Form.Item>
+              </Col>
+            )}
+            {["SURGE_MAC", "SURGE_IOS"].includes(selectedClient) && (
+              <Col xs={24}>
+                <Form.Item name="enableVless" valuePropName="checked" label="Surge 协议兼容">
+                  <Checkbox>启用 AnyTLS + VLESS（兼容版本）</Checkbox>
+                </Form.Item>
+                <Text type="secondary">Surge Mac 6.12+ 可启用；Surge iOS 6.0+ 请在客户端版本确认后启用。Mac 新设备默认开启，iOS 默认关闭。</Text>
+              </Col>
+            )}
+            {editing && (
+              <Col xs={24} md={12}>
+                <Form.Item name="enabled" valuePropName="checked" label="分发状态">
+                  <Checkbox>允许通过设备链接下载</Checkbox>
+                </Form.Item>
+              </Col>
+            )}
+          </Row>
+          <Form.Item
+            name="template"
+            label={editing ? "替换客户端模板（可选）" : "客户端模板"}
+            rules={editing ? [] : [{ required: true, message: "请上传或粘贴客户端模板" }]}
+            extra={editing ? "模板属于敏感配置，平台不会回显。留空表示保留现有模板。" : "模板可以包含节点、策略组及客户端基础设置。"}
+          >
+            <Input.TextArea rows={6} placeholder="上传配置文件，或在这里粘贴模板内容" />
+          </Form.Item>
+          <Upload
+            accept=".yaml,.yml,.conf,.ini,.txt"
+            showUploadList={false}
+            beforeUpload={(file) => {
+              void file.text().then((text) => {
+                form.setFieldValue("template", text);
+                message.success(`已读取 ${file.name}`);
+              });
+              return false;
+            }}
+          >
+            <Button icon={<CloudUploadOutlined />}>读取本地模板文件</Button>
+          </Upload>
+          <>
+            <Divider>机场 → 模板策略组绑定</Divider>
+            <Alert
+              type="info"
+              showIcon
+              message="绑定模板中已经存在的专用策略组"
+              description="策略组名称必须与模板完全一致，并且该组只包含所选机场的节点。机场同步后会更新同一绑定。平台统一按 Mihomo（Clash Meta）读取机场；Surge 可按兼容版本启用 AnyTLS + VLESS，转换时会保留各客户端原有规则。留空表示使用静态模板。"
+              style={{ marginBottom: 12 }}
+            />
+            <Form.List name="sourceGroups">
+              {(fields, { add, remove }) => (
+                <div className="device-binding-list">
+                  {fields.map((field) => (
+                    <Row gutter={10} key={field.key} align="middle" wrap={false}>
+                      <Col flex="auto">
+                        <Form.Item name={[field.name, "airportId"]} rules={[{ required: true, message: "请选择机场" }]}>
+                          <Select
+                            showSearch
+                            optionFilterProp="label"
+                            placeholder="选择启用的机场"
+                            options={airports.filter((airport) => !airport.deletedAt && (airport.status === "ACTIVE" || item?.sourceGroups?.some(binding => binding.airportId === airport.id))).map((airport) => ({ value: airport.id, label: airport.status === "ACTIVE" ? airport.name : airport.name + "（保留上次配置）" }))}
+                          />
+                        </Form.Item>
+                      </Col>
+                      <Col flex="auto">
+                        <Form.Item name={[field.name, "group"]} rules={[{ required: true, whitespace: true, message: "请输入模板策略组名称" }]}>
+                          <Input placeholder="例如 香港节点" />
+                        </Form.Item>
+                      </Col>
+                      <Col flex="40px"><Button type="text" danger icon={<DeleteOutlined />} aria-label="删除机场绑定" onClick={() => remove(field.name)} /></Col>
+                    </Row>
+                  ))}
+                  {!fields.length && <Text type="secondary">未绑定机场，配置将使用静态模板内容。</Text>}
+                  <Button type="dashed" icon={<PlusOutlined />} onClick={() => add({})}>绑定机场策略组</Button>
+                </div>
+              )}
+            </Form.List>
+          </>
+      </Form>
+    </Modal>
+  );
+}
+
+function DevicesView({ users, airports, onChanged }: { users: User[]; airports: Airport[]; onChanged: () => void }) {
+  const [items, setItems] = useState<DeviceProfile[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [editorOpen, setEditorOpen] = useState(false);
+  const [editing, setEditing] = useState<DeviceProfile | null>(null);
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      setItems(await request<DeviceProfile[]>("/devices"));
+    } catch (error) {
+      message.error((error as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+  const rotate = (item: DeviceProfile) => Modal.confirm({
+    title: `轮换 ${item.name} 的设备链接？`,
+    content: "旧链接会立即失效，需要在该设备中更新订阅地址。其他设备不受影响。",
+    okText: "确认轮换",
+    okButtonProps: { danger: true },
+    cancelText: "取消",
+    onOk: async () => {
+      await request(`/devices/${item.id}/rotate`, { method: "POST" });
+      message.success("设备链接已轮换");
+      await load();
+      onChanged();
+    },
+  });
+  const setEnabled = async (item: DeviceProfile) => {
+    try {
+      await request(`/devices/${item.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: !item.enabled }),
+      });
+      message.success(item.enabled ? "设备配置已停用" : "设备配置已启用");
+      await load();
+      onChanged();
+    } catch (error) {
+      message.error((error as Error).message);
+    }
+  };
+  const columns: TableColumnsType<DeviceProfile> = [
+    {
+      title: "设备",
+      key: "device",
+      render: (_, item) => (
+        <div className="device-name-cell">
+          <Space wrap><Text strong>{item.name}</Text><Tag>{deviceClientLabels[item.client]}</Tag></Space>
+          <Text type="secondary">用户：{item.username}</Text>
+          {item.sourceGroups?.length ? (
+            <Text type="secondary">绑定：{item.sourceGroups.map((binding) => `${airports.find((airport) => airport.id === binding.airportId)?.name || "未知机场"} → ${binding.group}`).join("；")}</Text>
+          ) : null}
+        </div>
+      ),
+    },
+    {
+      title: "分发链接",
+      key: "url",
+      render: (_, item) => (
+        <div className="device-url-cell">
+          <Text code copyable={false}>{maskedDeviceUrl(item.url)}</Text>
+          <Text type="secondary">更新于 {formatDate(item.updatedAt)}</Text>
+        </div>
+      ),
+    },
+    {
+      title: "状态",
+      dataIndex: "enabled",
+      width: 90,
+      render: (enabled: boolean) => <Badge status={enabled ? "success" : "default"} text={enabled ? "启用" : "停用"} />,
+    },
+    {
+      title: "操作",
+      key: "actions",
+      width: 54,
+      render: (_, item) => (
+        <ActionMenu label={`${item.name} 的操作`} items={[
+          { key: "copy", icon: <CopyOutlined />, label: "复制设备链接", disabled: !item.enabled, onClick: () => void copyDeviceCredential(item.url, item.name) },
+          { key: "edit", icon: <EditOutlined />, label: "编辑设备配置", onClick: () => { setEditing(item); setEditorOpen(true); } },
+          { key: "rotate", icon: <ReloadOutlined />, label: "轮换设备链接", onClick: () => rotate(item) },
+          { key: "status", label: item.enabled ? "停用分发" : "启用分发", danger: item.enabled, onClick: () => void setEnabled(item) },
+        ]} />
+      ),
+    },
+  ];
+  return (
+    <>
+      <Alert
+        type="info"
+        showIcon
+        message="每台设备使用独立配置和独立链接"
+        description="客户端模板和机场绑定按设备隔离。链接被复制后仍可下载对应配置；发现泄露时，请立即轮换该设备链接。"
+        style={{ marginBottom: 16 }}
+        action={<Button type="primary" icon={<PlusOutlined />} onClick={() => { setEditing(null); setEditorOpen(true); }}>创建设备</Button>}
+      />
+      <Card className="section-card">
+        <Table<DeviceProfile>
+          rowKey="id"
+          loading={loading}
+          columns={columns}
+          dataSource={items}
+          pagination={false}
+          locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有设备配置" /> }}
+          scroll={{ x: 820 }}
+        />
+      </Card>
+      <DeviceProfileEditor
+        open={editorOpen}
+        item={editing}
+        users={users}
+        airports={airports}
+        onClose={() => { setEditorOpen(false); setEditing(null); }}
+        onSaved={() => { setEditorOpen(false); setEditing(null); void load(); onChanged(); }}
+      />
+    </>
+  );
+}
+
 function UsersView({
   users,
   subscriptions,
+  devices,
   loading,
   onEdit,
   onRefresh,
 }: {
   users: User[];
   subscriptions: Subscription[];
+  devices: DeviceProfile[];
   loading: boolean;
   onEdit: (user: User) => void;
   onRefresh: () => void;
@@ -1218,11 +1784,11 @@ function UsersView({
       ),
     },
     {
-      title: "订阅数量",
+      title: "配置数量",
       render: (_, item) =>
         subscriptions.filter((sub) =>
           sub.users?.some((owner) => owner.id === item.id),
-        ).length,
+        ).length + devices.filter((device) => device.userId === item.id).length,
     },
     {
       title: "最后登录",
@@ -1364,7 +1930,7 @@ function RuleSetsView() {
       <Card className="section-card table-card" styles={{ body: { padding: 0 } }}>
         <div className="table-toolbar">
           <div>
-            <Text strong>规则管理</Text>
+            <Text strong>高级规则方案（仅传统节点池订阅）</Text>
             <br />
             <Text type="secondary">规则方案用于订阅单选；策略分组库可按需追加到规则方案前面。</Text>
           </div>
@@ -1623,6 +2189,45 @@ function RuleSetEditor({ ruleSet, open, onClose, onSaved }: { ruleSet: RuleSet |
   </>;
 }
 
+function AdminSubscriptionsView({ devices, traditional, onCreateNodePool, onUpload, onManageRules }: {
+  devices: ReactNode;
+  traditional: ReactNode;
+  onCreateNodePool: () => void;
+  onUpload: () => void;
+  onManageRules: () => void;
+}) {
+  return (
+    <Tabs
+      defaultActiveKey="devices"
+      tabBarExtraContent={<Button icon={<SettingOutlined />} onClick={onManageRules}>管理规则</Button>}
+      items={[
+        {
+          key: "devices",
+          label: "设备配置",
+          children: devices,
+        },
+        {
+          key: "traditional",
+          label: "传统订阅",
+          children: (
+            <>
+              <Alert
+                type="info"
+                showIcon
+                message="传统 YAML 与节点池订阅"
+                description="为旧客户端和旧用户保留。新设备优先使用独立设备配置。"
+                action={<Space wrap><Button icon={<DatabaseOutlined />} onClick={onCreateNodePool}>从节点池创建</Button><Button type="primary" icon={<CloudUploadOutlined />} onClick={onUpload}>上传订阅</Button></Space>}
+                style={{ marginBottom: 16 }}
+              />
+              {traditional}
+            </>
+          ),
+        },
+      ]}
+    />
+  );
+}
+
 function SubscriptionsView({
   items,
   users,
@@ -1632,6 +2237,8 @@ function SubscriptionsView({
   onCopy,
   onRefresh,
   onEdit,
+  onViewNodes,
+  onManageRules,
 }: {
   items: Subscription[];
   users: User[];
@@ -1641,6 +2248,8 @@ function SubscriptionsView({
   onCopy: (url: string) => void;
   onRefresh: () => void;
   onEdit: (item: Subscription, tab?: "basic" | "nodes" | "rules") => void;
+  onViewNodes: () => void;
+  onManageRules: () => void;
 }) {
   const [assigning, setAssigning] = useState<Subscription | null>(null);
   const [assignedUsers, setAssignedUsers] = useState<string[]>([]);
@@ -1768,7 +2377,38 @@ function SubscriptionsView({
         ]
       : []),
   ];
-  const menuFor = (item: Subscription): MenuProps["items"] => [
+  const rotateDeviceLink = (item: Subscription) => Modal.confirm({
+    title: `轮换 ${item.name} 的设备链接？`,
+    content: "旧链接会立即失效，需要在该设备中更新订阅地址。",
+    okText: "确认轮换",
+    okButtonProps: { danger: true },
+    cancelText: "取消",
+    onOk: async () => {
+      await request(`/devices/${item.id}/rotate`, { method: "POST" });
+      message.success("设备链接已轮换");
+      onRefresh();
+    },
+  });
+  const menuFor = (item: Subscription): MenuProps["items"] => item.client ? [
+    {
+      key: "nodes",
+      icon: <DatabaseOutlined />,
+      label: "查看可用节点",
+      onClick: onViewNodes,
+    },
+    {
+      key: "copy",
+      icon: <CopyOutlined />,
+      label: "复制设备链接",
+      onClick: () => void copyDeviceCredential(item.url, item.name),
+    },
+    {
+      key: "rotate",
+      icon: <ReloadOutlined />,
+      label: "轮换设备链接",
+      onClick: () => rotateDeviceLink(item),
+    },
+  ] : [
     {
       key: "detail",
       icon: <EyeOutlined />,
@@ -1847,9 +2487,10 @@ function SubscriptionsView({
           <Text className="section-eyebrow">RESOURCE CENTER</Text>
           <Title level={3}>集中分发每一条安全连接</Title>
           <Text type="secondary">
-            每份 YAML 都具备独立 URL、状态与归属信息。
+            {isAdmin ? "每份 YAML 都具备独立 URL、状态与归属信息。" : "普通订阅与设备配置均使用独立链接；设备链接会脱敏显示。"}
           </Text>
         </div>
+        <Button icon={<SettingOutlined />} onClick={onManageRules}>管理规则</Button>
       </Card>
       <div className="subscription-grid">
         {loading
@@ -1867,9 +2508,12 @@ function SubscriptionsView({
                       <FileTextOutlined />
                     </div>
                     <div>
-                      <Text strong>{item.name}</Text>
+                      {item.client
+                        ? <Button type="link" className="subscription-name-link" onClick={onViewNodes}>{item.name}</Button>
+                        : <Text strong>{item.name}</Text>}
                       <div>
                         <Tag color="success">{item.status || "ACTIVE"}</Tag>
+                        {item.client && <Tag color="blue">{deviceClientLabels[item.client]}</Tag>}
                       </div>
                     </div>
                   </div>
@@ -1886,8 +2530,8 @@ function SubscriptionsView({
                   </div>
                   <div className="resource-url">
                     <LinkOutlined />
-                    <Text ellipsis>{item.url}</Text>
-                    <Button type="text" size="small" icon={<CopyOutlined />} aria-label="复制订阅地址" onClick={() => onCopy(item.url)} />
+                    <Text ellipsis>{item.client ? maskedDeviceUrl(item.url) : item.url}</Text>
+                    <Button type="text" size="small" icon={<CopyOutlined />} aria-label="复制订阅地址" onClick={() => item.client ? void copyDeviceCredential(item.url, item.name) : onCopy(item.url)} />
                   </div>
                   {isAdmin && (
                     <div className="resource-owner">
@@ -3807,6 +4451,13 @@ function AirportsView({
   ];
   return (
     <>
+      <Alert
+        type="info"
+        showIcon
+        message="机场订阅统一按 Mihomo（Clash Meta）配置导入"
+        description="无需为单个机场选择格式。设备模板可将机场绑定到专用策略组；后续同步会继续更新同一绑定。"
+        style={{ marginBottom: 16 }}
+      />
       <Card
         className="section-card"
         title={<SectionTitle eyebrow="AIRPORTS" title="机场资源" />}
@@ -3860,8 +4511,8 @@ function AirportsView({
             }
             extra={
               editing
-                ? "留空则不修改订阅地址。"
-                : "地址会加密存储，列表仅显示脱敏结果。"
+                ? "留空则不修改订阅地址。订阅统一按 Mihomo（Clash Meta）读取。"
+                : "地址会加密存储，列表仅显示脱敏结果；订阅统一按 Mihomo（Clash Meta）读取。"
             }
           >
             <Input.Password placeholder="https://example.com/sub/..." />
@@ -4302,7 +4953,7 @@ function SettingsView() {
               API 服务
             </List.Item>
             <List.Item extra={<Tag color="success">已连接</Tag>}>
-              PostgreSQL 数据库
+              SQLite 数据库
             </List.Item>
             <List.Item extra={<Tag color="processing">已启用</Tag>}>
               订阅文件存储

@@ -60,6 +60,7 @@ describe("SubscriptionComposerService airport imports", () => {
           deleteMany,
           count: jest.fn().mockResolvedValue(4),
           aggregate: jest.fn().mockResolvedValue({ _max: { defaultSortOrder: 7 } }),
+          findMany: jest.fn().mockResolvedValue([]),
           createMany,
         },
       })),
@@ -85,7 +86,6 @@ describe("SubscriptionComposerService airport imports", () => {
     expect(upsert.mock.invocationCallOrder[0]).toBeLessThan(deleteMany.mock.invocationCallOrder[0]);
     expect(createMany).toHaveBeenCalledWith({
       data: [{ subscriptionId: "sub-1", proxyNodeId: "hk-1", sortOrder: 4, defaultSortOrder: 8 }],
-      skipDuplicates: true,
     });
   });
 });

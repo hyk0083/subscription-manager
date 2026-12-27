@@ -26,6 +26,7 @@ import {
 } from "./subscriptions.service";
 import { SubscriptionRendererService } from "../subscription-renderer/subscription-renderer.service";
 import { composeGeneratedConfigFromRulePlan, generatedConfigFrom } from "../subscription-renderer/configuration.renderer";
+import { createSubscriptionNodesIfMissing } from "../prisma-helpers";
 
 @Injectable()
 export class SubscriptionComposerService {
@@ -164,15 +165,17 @@ export class SubscriptionComposerService {
       where: { subscriptionId }, _max: { defaultSortOrder: true },
     });
     const defaultSortStart = (maximum._max.defaultSortOrder ?? -1) + 1;
-    await this.prisma.subscriptionNode.createMany({
-      data: nodes.map((node, index) => ({
-        subscriptionId,
-        proxyNodeId: node.id,
-        sortOrder: subscription._count.nodes + index,
-        defaultSortOrder: defaultSortStart + index,
-      })),
-      skipDuplicates: true,
-    });
+    await this.prisma.$transaction((tx) =>
+      createSubscriptionNodesIfMissing(
+        tx,
+        nodes.map((node, index) => ({
+          subscriptionId,
+          proxyNodeId: node.id,
+          sortOrder: subscription._count.nodes + index,
+          defaultSortOrder: defaultSortStart + index,
+        })),
+      ),
+    );
     await this.activity(subscriptionId);
     return this.get(subscriptionId);
   }
@@ -236,12 +239,12 @@ export class SubscriptionComposerService {
         where: { subscriptionId }, _max: { defaultSortOrder: true },
       });
       const defaultSortStart = (maximum._max.defaultSortOrder ?? -1) + 1;
-      await tx.subscriptionNode.createMany({
-        data: nodes.map((node, index) => ({
+      await createSubscriptionNodesIfMissing(
+        tx,
+        nodes.map((node, index) => ({
           subscriptionId, proxyNodeId: node.id, sortOrder: nodeCount + index, defaultSortOrder: defaultSortStart + index,
         })),
-        skipDuplicates: true,
-      });
+      );
     });
     await this.activity(subscriptionId);
     return this.get(subscriptionId);
@@ -279,10 +282,10 @@ export class SubscriptionComposerService {
         where: { subscriptionId_sourceSubscriptionId: { subscriptionId, sourceSubscriptionId } },
         create: { subscriptionId, sourceSubscriptionId }, update: {},
       });
-      await tx.subscriptionNode.createMany({
-        data: nodes.map((node, index) => ({ subscriptionId, proxyNodeId: node.id, sortOrder: nodeCount + index, defaultSortOrder: defaultSortStart + index })),
-        skipDuplicates: true,
-      });
+      await createSubscriptionNodesIfMissing(
+        tx,
+        nodes.map((node, index) => ({ subscriptionId, proxyNodeId: node.id, sortOrder: nodeCount + index, defaultSortOrder: defaultSortStart + index })),
+      );
     });
     await this.activity(subscriptionId);
     return this.get(subscriptionId);

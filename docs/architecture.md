@@ -8,7 +8,7 @@
 
 - `apps/web`：React/Vite 管理控制台，包含机场、节点资源池、节点详情、订阅编排、规则管理和订阅规则关联界面。
 - `apps/server`：NestJS API，按 `auth`、`users`、`subscriptions`、`rule-sets`、`airports`、`proxy-nodes`、`subscription-renderer`、`security` 划分职责。
-- `apps/server/prisma`：PostgreSQL 数据访问模型与迁移入口。
+- `apps/server/prisma`：SQLite 数据访问模型与迁移入口；旧 PostgreSQL 迁移保存在 `migrations-postgresql` 供历史参考。
 - `packages/shared`：前后端共享类型、枚举与 API 契约的预留包。
 
 ## 分发与数据模型

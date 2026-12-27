@@ -36,6 +36,8 @@ import { UpdateGeneratedConfigDto } from "./dto/update-generated-config.dto";
 import { AssignRuleSetsDto } from "./dto/assign-rule-sets.dto";
 import { AssignRuleConfigurationDto } from "./dto/assign-rule-configuration.dto";
 import { subscriptionDownloadName } from "./subscription-download-name";
+import { DeviceProfilesService } from "../device-profiles/device-profiles.service";
+import { deviceContentDisposition } from "../device-profiles/device-profile-renderer";
 
 @Controller("subscriptions")
 @UseGuards(JwtGuard)
@@ -203,7 +205,10 @@ export class SubscriptionsController {
 
 @Controller("sub")
 export class PublicSubscriptionsController {
-  constructor(private readonly subscriptions: SubscriptionsService) {}
+  constructor(
+    private readonly subscriptions: SubscriptionsService,
+    private readonly devices: DeviceProfilesService,
+  ) {}
   @Get(":identifier/config") async configuration(
     @Param("identifier") identifier: string,
     @Req() req: Request,
@@ -230,6 +235,21 @@ export class PublicSubscriptionsController {
     @Res() res: Response,
     @Headers("user-agent") userAgent?: string,
   ) {
+    const device = await this.devices.publicFile(identifier);
+    if (device) {
+      res
+        .type(device.extension === "conf" ? "text/plain; charset=utf-8" : "application/yaml")
+        .set({
+          "Cache-Control": "private, no-store",
+          "Content-Disposition": deviceContentDisposition(
+            device.name,
+            device.extension,
+          ),
+          "X-Content-Type-Options": "nosniff",
+        })
+        .send(device.content);
+      return;
+    }
     const subscription = await this.subscriptions.publicFile(
       identifier,
       req.ip,

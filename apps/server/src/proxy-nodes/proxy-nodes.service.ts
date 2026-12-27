@@ -16,6 +16,7 @@ import { NodeParserService, ParsedNode } from "./node-parser.service";
 import { regionForNodeName } from "./region-detector";
 import { CreateProxyNodeDto } from "./dto/create-proxy-node.dto";
 import { UpdateProxyNodeDto } from "./dto/update-proxy-node.dto";
+import { createSubscriptionNodesIfMissing } from "../prisma-helpers";
 
 const safeNode = (node: {
   configCiphertext: string;
@@ -177,7 +178,6 @@ export class ProxyNodesService implements OnModuleInit {
             subscriptionId,
             type: SubscriptionActivityType.UPDATED,
           })),
-          skipDuplicates: true,
         });
       }
     });
@@ -302,16 +302,16 @@ export class ProxyNodesService implements OnModuleInit {
     });
     duplicateLinks.forEach((link) => affectedSubscriptions.add(link.subscriptionId));
     if (duplicateLinks.length) {
-      await tx.subscriptionNode.createMany({
-        data: duplicateLinks.map((link) => ({
+      await createSubscriptionNodesIfMissing(
+        tx,
+        duplicateLinks.map((link) => ({
           subscriptionId: link.subscriptionId,
           proxyNodeId: canonicalNodeId,
           enabled: link.enabled,
           sortOrder: link.sortOrder,
           defaultSortOrder: link.defaultSortOrder,
         })),
-        skipDuplicates: true,
-      });
+      );
       await tx.subscriptionNode.deleteMany({
         where: { proxyNodeId: { in: duplicateNodeIds } },
       });
@@ -468,20 +468,19 @@ export class ProxyNodesService implements OnModuleInit {
           });
         }
         if (inserts.length) {
-          await tx.subscriptionNode.createMany({
-            data: inserts.map((node) => ({
+          await createSubscriptionNodesIfMissing(
+            tx,
+            inserts.map((node) => ({
               subscriptionId: link.subscriptionId,
               proxyNodeId: node.id,
               enabled: node.enabled,
               sortOrder: node.sortOrder,
               defaultSortOrder: node.defaultSortOrder,
             })),
-            skipDuplicates: true,
-          });
+          );
         }
         await tx.subscriptionActivity.createMany({
           data: [{ subscriptionId: link.subscriptionId, type: SubscriptionActivityType.UPDATED }],
-          skipDuplicates: true,
         });
       });
     }
@@ -511,12 +510,11 @@ export class ProxyNodesService implements OnModuleInit {
         ? {
             OR: [
               {
-                name: { contains: query.search, mode: "insensitive" as const },
+                name: { contains: query.search },
               },
               {
                 server: {
                   contains: query.search,
-                  mode: "insensitive" as const,
                 },
               },
             ],

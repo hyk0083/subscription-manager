@@ -1,0 +1,192 @@
+import { DeviceSyncService, validateSources } from "./device-sync.service";
+import { RoutingService } from "./routing.service";
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from "@nestjs/common";
+import { DeviceClient, Prisma, UserRole, UserStatus } from "@prisma/client";
+import { randomBytes } from "node:crypto";
+import { AuthUser } from "../auth/auth.types";
+import { PrismaService } from "../prisma.service";
+import { SecretCryptoService } from "../security/secret-crypto.service";
+import { subscriptionBase } from "../subscriptions/subscriptions.service";
+import {
+  CreateDeviceProfileDto,
+  UpdateDeviceProfileDto,
+} from "./dto/device-profile.dto";
+import {
+  deviceExtension,
+  normalizeDeviceRules,
+  validateDeviceTemplate,
+} from "./device-profile-renderer";
+import { DeviceRule } from "./device-profile.types";
+
+const newToken = () => randomBytes(32).toString("base64url");
+const select = {
+  id: true,
+  userId: true,
+  name: true,
+  client: true,
+  enabled: true,
+  token: true,
+  sourceGroups: true,
+  enableVless: true,
+  planId: true,
+  rules: true,
+  updatedAt: true,
+  user: { select: { username: true } },
+} satisfies Prisma.DeviceProfileSelect;
+
+@Injectable()
+export class DeviceProfilesService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly crypto: SecretCryptoService,
+    private readonly routing: RoutingService,
+    private readonly sync: DeviceSyncService,
+  ) {}
+
+  private serialize(row: Prisma.DeviceProfileGetPayload<{ select: typeof select }>, admin = false) {
+    return {
+      id: row.id,
+      userId: row.userId,
+      username: row.user.username,
+      planId: row.planId,
+      enableVless: row.enableVless,
+      ...(admin ? { sourceGroups: row.sourceGroups || [] } : {}),
+      name: row.name,
+      client: row.client,
+      enabled: row.enabled,
+      url: `${subscriptionBase()}/sub/${row.token}`,
+      rules: row.rules as DeviceRule[],
+      updatedAt: row.updatedAt,
+    };
+  }
+
+  async list(actor: AuthUser) {
+    const rows = await this.prisma.deviceProfile.findMany({
+      where: actor.role === UserRole.ADMIN ? undefined : { userId: actor.id },
+      select,
+      orderBy: [{ user: { username: "asc" } }, { name: "asc" }],
+    });
+    return rows.map((row) => this.serialize(row, actor.role === UserRole.ADMIN));
+  }
+
+  async create(dto: CreateDeviceProfileDto) {
+    const user = await this.prisma.user.findUnique({ where: { id: dto.userId } });
+    if (!user) throw new NotFoundException("用户不存在");
+    if (user.status !== UserStatus.ACTIVE) throw new BadRequestException("目标用户已停用");
+    validateDeviceTemplate(dto.client, dto.template);
+    const rules = normalizeDeviceRules(dto.rules ?? []);
+    if (rules.length) throw new BadRequestException("请在规则管理中添加规则");
+    const sourceGroups = await validateSources(this.prisma, dto.client, dto.template, dto.sourceGroups ?? []);
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const token = newToken();
+      const collision = await this.prisma.subscription.findUnique({ where: { token } });
+      if (collision) continue;
+      try {
+        const row = await this.prisma.deviceProfile.create({
+          data: {
+            userId: dto.userId,
+            name: dto.name.trim(),
+            client: dto.client,
+            templateCiphertext: this.crypto.encrypt(dto.template),
+            token,
+            enabled: false,
+            enableVless: dto.enableVless ?? dto.client === DeviceClient.SURGE_MAC,
+            sourceGroups,
+            rules,
+          },
+          select,
+        });
+        return this.serialize(row, true);
+      } catch (error) {
+        if ((error as { code?: string }).code !== "P2002") throw error;
+      }
+    }
+    throw new BadRequestException("无法生成唯一设备链接，请重试");
+  }
+
+  private async owned(id: string, actor: AuthUser) {
+    const row = await this.prisma.deviceProfile.findUnique({ where: { id } });
+    if (!row) throw new NotFoundException("设备配置不存在");
+    if (actor.role !== UserRole.ADMIN && row.userId !== actor.id)
+      throw new ForbiddenException("无权访问该设备配置");
+    return row;
+  }
+
+  async update(id: string, dto: UpdateDeviceProfileDto, actor: AuthUser) {
+    const current = await this.owned(id, actor);
+    if (
+      actor.role !== UserRole.ADMIN &&
+      (dto.enableVless !== undefined || dto.sourceGroups !== undefined ||
+        dto.name !== undefined ||
+        dto.template !== undefined ||
+        dto.enabled !== undefined)
+    )
+      throw new ForbiddenException("用户只能修改自己的域名规则");
+    if (dto.rules !== undefined) throw new BadRequestException("请在规则管理中编辑子方案");
+    let template=dto.template;
+    if(template!==undefined) validateDeviceTemplate(current.client,template);
+    const sourceGroups = dto.sourceGroups !== undefined || template !== undefined
+      ? await validateSources(this.prisma, current.client, template ?? this.crypto.decrypt(current.templateCiphertext), dto.sourceGroups ?? current.sourceGroups ?? [])
+      : undefined;
+    if(current.client.startsWith("SURGE") && typeof dto.enableVless==="boolean" && dto.enableVless!==current.enableVless) {
+      template=await this.sync.updateCompatibility(current.client,sourceGroups ?? current.sourceGroups,template ?? this.crypto.decrypt(current.templateCiphertext),dto.enableVless);
+    }
+    if(template!==undefined) await this.routing.download(current,template);
+    const row = await this.prisma.deviceProfile.update({
+      where: { id },
+      data: {
+        ...(dto.enableVless !== undefined ? {enableVless:dto.enableVless} : {}),
+        ...(sourceGroups !== undefined ? { sourceGroups } : {}),
+        ...(dto.name !== undefined ? { name: dto.name.trim() } : {}),
+        ...(dto.enabled !== undefined ? { enabled: dto.enabled } : {}),
+        ...(template !== undefined
+          ? { templateCiphertext: this.crypto.encrypt(template) }
+          : {}),
+      },
+      select,
+    });
+    return this.serialize(row, actor.role === UserRole.ADMIN);
+  }
+
+  async rotate(id: string, actor: AuthUser) {
+    await this.owned(id, actor);
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const token = newToken();
+      if (await this.prisma.subscription.findUnique({ where: { token } })) continue;
+      try {
+        const row = await this.prisma.deviceProfile.update({
+          where: { id },
+          data: { token },
+          select,
+        });
+        return this.serialize(row, actor.role === UserRole.ADMIN);
+      } catch (error) {
+        if ((error as { code?: string }).code !== "P2002") throw error;
+      }
+    }
+    throw new BadRequestException("无法生成唯一设备链接，请重试");
+  }
+
+  async publicFile(token: string) {
+    if (!/^[A-Za-z0-9_-]{43}$/.test(token)) return undefined;
+    const row = await this.prisma.deviceProfile.findUnique({
+      where: { token },
+      include: { user: { select: { status: true } } },
+    });
+    if (!row) return undefined;
+    if (!row.enabled || row.user.status !== UserStatus.ACTIVE)
+      throw new NotFoundException("设备配置不可用");
+    const template = this.crypto.decrypt(row.templateCiphertext);
+    return {
+      content: await this.routing.download(row,template),
+      name: row.name,
+      client: row.client as DeviceClient,
+      extension: deviceExtension(row.client),
+    };
+  }
+}

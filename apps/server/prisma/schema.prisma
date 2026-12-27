@@ -3,7 +3,7 @@ generator client {
 }
 
 datasource db {
-  provider = "postgresql"
+  provider = "sqlite"
   url      = env("DATABASE_URL")
 }
 
@@ -73,61 +73,107 @@ enum RuleSetKind {
 }
 
 model User {
-  id             String   @id @default(cuid())
-  username       String   @unique
-  passwordHash   String
-  role           UserRole @default(USER)
-  status         UserStatus @default(ACTIVE)
-  lastLoginAt    DateTime?
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
-  subscriptions  Subscription[]
+  id                      String                   @id @default(cuid())
+  username                String                   @unique
+  passwordHash            String
+  role                    UserRole                 @default(USER)
+  status                  UserStatus               @default(ACTIVE)
+  lastLoginAt             DateTime?
+  createdAt               DateTime                 @default(now())
+  updatedAt               DateTime                 @updatedAt
+  subscriptions           Subscription[]
   subscriptionAssignments SubscriptionAssignment[]
+  deviceProfiles          DeviceProfile[]
+  routingPlans            RoutingPlan[]
+}
+
+enum DeviceClient {
+  CLASH_VERGE
+  OPENCLASH
+  SURGE_MAC
+  SURGE_IOS
+  STASH
+  SHADOWROCKET
+}
+
+model RoutingPlan {
+  id String @id @default(cuid())
+  userId String?
+  user User? @relation(fields:[userId], references:[id], onDelete:Cascade)
+  name String
+  rules Json
+  fallback String?
+  version Int @default(1)
+  history Json @default("[]")
+  updatedAt DateTime @updatedAt
+  devices DeviceProfile[]
+  @@index([userId])
+}
+
+model DeviceProfile {
+  enableVless Boolean @default(false)
+  planId String?
+  plan RoutingPlan? @relation(fields:[planId], references:[id], onDelete:SetNull)
+  @@index([planId])
+  sourceGroups       Json?
+  id                 String       @id @default(cuid())
+  userId             String
+  user               User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name               String
+  client             DeviceClient
+  templateCiphertext String
+  token              String       @unique
+  enabled            Boolean      @default(false)
+  rules              Json
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+
+  @@index([userId])
 }
 
 model Subscription {
-  id             String   @id @default(cuid())
-  userId         String?
-  user           User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
-  name           String
-  filePath       String?
-  token          String   @unique
-  customSlug     String?  @unique
-  status         SubscriptionStatus @default(ACTIVE)
-  renderMode     SubscriptionRenderMode @default(LEGACY_FILE)
-  format         SubscriptionFormat @default(UNIVERSAL)
-  renderConfig   Json?
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
-  accessLogs     SubscriptionAccessLog[]
-  assignments    SubscriptionAssignment[]
-  activities     SubscriptionActivity[]
-  nodes          SubscriptionNode[]
-  airports       SubscriptionAirport[]
-  yamlSources    SubscriptionYamlSource[] @relation("TargetSubscriptionYaml")
-  usedAsYamlSource SubscriptionYamlSource[] @relation("SourceSubscriptionYaml")
-  ruleSets       SubscriptionRuleSet[]
+  id                 String                    @id @default(cuid())
+  userId             String?
+  user               User?                     @relation(fields: [userId], references: [id], onDelete: SetNull)
+  name               String
+  filePath           String?
+  token              String                    @unique
+  customSlug         String?                   @unique
+  status             SubscriptionStatus        @default(ACTIVE)
+  renderMode         SubscriptionRenderMode    @default(LEGACY_FILE)
+  format             SubscriptionFormat        @default(UNIVERSAL)
+  renderConfig       Json?
+  createdAt          DateTime                  @default(now())
+  updatedAt          DateTime                  @updatedAt
+  accessLogs         SubscriptionAccessLog[]
+  assignments        SubscriptionAssignment[]
+  activities         SubscriptionActivity[]
+  nodes              SubscriptionNode[]
+  airports           SubscriptionAirport[]
+  yamlSources        SubscriptionYamlSource[]  @relation("TargetSubscriptionYaml")
+  usedAsYamlSource   SubscriptionYamlSource[]  @relation("SourceSubscriptionYaml")
+  ruleSets           SubscriptionRuleSet[]
   selectedRulePlanId String?
-  selectedRulePlan   RuleSet? @relation("SelectedRulePlan", fields: [selectedRulePlanId], references: [id], onDelete: SetNull)
+  selectedRulePlan   RuleSet?                  @relation("SelectedRulePlan", fields: [selectedRulePlanId], references: [id], onDelete: SetNull)
   policyGroups       SubscriptionPolicyGroup[]
 }
 
 // A reusable traffic-routing template. A subscription may attach many rule sets.
 model RuleSet {
-  id          String   @id @default(cuid())
-  name        String   @unique
-  description String?
-  enabled     Boolean  @default(true)
-  syncProvider String?
-  syncSources  Json?
-  lastSyncedAt DateTime?
-  lastSyncError String?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
-  groups      PolicyGroup[]
-  subscriptions SubscriptionRuleSet[]
-  selectedBySubscriptions Subscription[] @relation("SelectedRulePlan")
-  kind        RuleSetKind @default(PLAN)
+  id                      String                @id @default(cuid())
+  name                    String                @unique
+  description             String?
+  enabled                 Boolean               @default(true)
+  syncProvider            String?
+  syncSources             Json?
+  lastSyncedAt            DateTime?
+  lastSyncError           String?
+  createdAt               DateTime              @default(now())
+  updatedAt               DateTime              @updatedAt
+  groups                  PolicyGroup[]
+  subscriptions           SubscriptionRuleSet[]
+  selectedBySubscriptions Subscription[]        @relation("SelectedRulePlan")
+  kind                    RuleSetKind           @default(PLAN)
 
   @@index([syncProvider])
 }
@@ -135,9 +181,9 @@ model RuleSet {
 model SubscriptionPolicyGroup {
   subscriptionId String
   policyGroupId  String
-  sortOrder      Int @default(0)
+  sortOrder      Int          @default(0)
   subscription   Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
-  policyGroup    PolicyGroup @relation(fields: [policyGroupId], references: [id], onDelete: Cascade)
+  policyGroup    PolicyGroup  @relation(fields: [policyGroupId], references: [id], onDelete: Cascade)
 
   @@id([subscriptionId, policyGroupId])
   @@index([subscriptionId, sortOrder])
@@ -145,25 +191,25 @@ model SubscriptionPolicyGroup {
 
 // A policy group selects a subset of the subscription's nodes, then owns flows.
 model PolicyGroup {
-  id          String   @id @default(cuid())
-  ruleSetId   String
-  name        String
-  type        String   @default("select")
-  nodeIds     Json?
-  regions     Json?
-  protocols   Json?
-  groupRefs   Json?
-  isFinal     Boolean  @default(false)
-  sourcePolicyGroupId String?
-  testUrl     String?
-  interval    Int?
-  tolerance   Int?
-  enabled     Boolean  @default(true)
-  sortOrder   Int      @default(0)
-  ruleSet     RuleSet  @relation(fields: [ruleSetId], references: [id], onDelete: Cascade)
-  sourcePolicyGroup PolicyGroup? @relation("PolicyGroupCopies", fields: [sourcePolicyGroupId], references: [id], onDelete: SetNull)
-  copies      PolicyGroup[] @relation("PolicyGroupCopies")
-  flows       TrafficRule[]
+  id                     String                    @id @default(cuid())
+  ruleSetId              String
+  name                   String
+  type                   String                    @default("select")
+  nodeIds                Json?
+  regions                Json?
+  protocols              Json?
+  groupRefs              Json?
+  isFinal                Boolean                   @default(false)
+  sourcePolicyGroupId    String?
+  testUrl                String?
+  interval               Int?
+  tolerance              Int?
+  enabled                Boolean                   @default(true)
+  sortOrder              Int                       @default(0)
+  ruleSet                RuleSet                   @relation(fields: [ruleSetId], references: [id], onDelete: Cascade)
+  sourcePolicyGroup      PolicyGroup?              @relation("PolicyGroupCopies", fields: [sourcePolicyGroupId], references: [id], onDelete: SetNull)
+  copies                 PolicyGroup[]             @relation("PolicyGroupCopies")
+  flows                  TrafficRule[]
   subscriptionSelections SubscriptionPolicyGroup[]
 
   @@index([ruleSetId, sortOrder])
@@ -188,8 +234,8 @@ model TrafficRule {
 model SubscriptionRuleSet {
   subscriptionId String
   ruleSetId      String
-  enabled        Boolean @default(true)
-  sortOrder      Int     @default(0)
+  enabled        Boolean      @default(true)
+  sortOrder      Int          @default(0)
   subscription   Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
   ruleSet        RuleSet      @relation(fields: [ruleSetId], references: [id], onDelete: Cascade)
 
@@ -199,28 +245,28 @@ model SubscriptionRuleSet {
 }
 
 model Airport {
-  id                    String        @id @default(cuid())
-  name                  String
+  id                     String                @id @default(cuid())
+  name                   String
   subscribeUrlCiphertext String
-  urlFingerprint        String
-  status                AirportStatus @default(ERROR)
-  remark                String?
-  syncIntervalMinutes   Int           @default(0)
-  trafficTotal          BigInt?
-  trafficUsed           BigInt?
-  trafficRemaining      BigInt?
-  trafficResetAt        DateTime?
-  planName              String?
-  expireAt              DateTime?
-  lastSyncAt            DateTime?
-  lastSyncStatus        AirportSyncStatus?
-  lastSyncError         String?
-  deletedAt             DateTime?
-  createdAt             DateTime      @default(now())
-  updatedAt             DateTime      @updatedAt
-  nodes                 ProxyNode[]
-  subscriptions         SubscriptionAirport[]
-  syncLogs              AirportSyncLog[]
+  urlFingerprint         String
+  status                 AirportStatus         @default(ERROR)
+  remark                 String?
+  syncIntervalMinutes    Int                   @default(0)
+  trafficTotal           BigInt?
+  trafficUsed            BigInt?
+  trafficRemaining       BigInt?
+  trafficResetAt         DateTime?
+  planName               String?
+  expireAt               DateTime?
+  lastSyncAt             DateTime?
+  lastSyncStatus         AirportSyncStatus?
+  lastSyncError          String?
+  deletedAt              DateTime?
+  createdAt              DateTime              @default(now())
+  updatedAt              DateTime              @updatedAt
+  nodes                  ProxyNode[]
+  subscriptions          SubscriptionAirport[]
+  syncLogs               AirportSyncLog[]
 
   @@index([deletedAt, status])
   @@index([deletedAt, syncIntervalMinutes])
@@ -228,15 +274,15 @@ model Airport {
 }
 
 model AirportSyncLog {
-  id          String            @id @default(cuid())
-  airportId   String
-  status      AirportSyncStatus
-  startedAt   DateTime
-  finishedAt  DateTime          @default(now())
-  nodeCount   Int               @default(0)
+  id           String            @id @default(cuid())
+  airportId    String
+  status       AirportSyncStatus
+  startedAt    DateTime
+  finishedAt   DateTime          @default(now())
+  nodeCount    Int               @default(0)
   skippedCount Int               @default(0)
-  message     String?
-  airport     Airport           @relation(fields: [airportId], references: [id], onDelete: Cascade)
+  message      String?
+  airport      Airport           @relation(fields: [airportId], references: [id], onDelete: Cascade)
 
   @@index([airportId, finishedAt])
 }
@@ -268,14 +314,14 @@ model ProxyNode {
 }
 
 model SubscriptionNode {
-  subscriptionId String
-  proxyNodeId    String
-  sortOrder      Int      @default(0)
+  subscriptionId   String
+  proxyNodeId      String
+  sortOrder        Int          @default(0)
   defaultSortOrder Int
-  enabled        Boolean  @default(true)
-  createdAt      DateTime @default(now())
-  subscription   Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
-  proxyNode      ProxyNode    @relation(fields: [proxyNodeId], references: [id], onDelete: Restrict)
+  enabled          Boolean      @default(true)
+  createdAt        DateTime     @default(now())
+  subscription     Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  proxyNode        ProxyNode    @relation(fields: [proxyNodeId], references: [id], onDelete: Restrict)
 
   @@id([subscriptionId, proxyNodeId])
   @@index([proxyNodeId])
@@ -290,10 +336,10 @@ model SubscriptionAirport {
   syncMode       SubscriptionAirportSyncMode @default(LEGACY)
   syncRegions    Json?
   syncNodeKeys   Json?
-  createdAt      DateTime @default(now())
-  updatedAt      DateTime @updatedAt
-  subscription   Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
-  airport        Airport      @relation(fields: [airportId], references: [id], onDelete: Cascade)
+  createdAt      DateTime                    @default(now())
+  updatedAt      DateTime                    @updatedAt
+  subscription   Subscription                @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  airport        Airport                     @relation(fields: [airportId], references: [id], onDelete: Cascade)
 
   @@id([subscriptionId, airportId])
   @@index([airportId])
@@ -303,7 +349,7 @@ model SubscriptionAirport {
 model SubscriptionYamlSource {
   subscriptionId       String
   sourceSubscriptionId String
-  createdAt            DateTime @default(now())
+  createdAt            DateTime     @default(now())
   subscription         Subscription @relation("TargetSubscriptionYaml", fields: [subscriptionId], references: [id], onDelete: Cascade)
   sourceSubscription   Subscription @relation("SourceSubscriptionYaml", fields: [sourceSubscriptionId], references: [id], onDelete: Cascade)
 
@@ -332,7 +378,7 @@ model SubscriptionActivity {
 model SubscriptionAssignment {
   subscriptionId String
   userId         String
-  assignedAt     DateTime @default(now())
+  assignedAt     DateTime     @default(now())
   subscription   Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
   user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -341,11 +387,19 @@ model SubscriptionAssignment {
 }
 
 model SubscriptionAccessLog {
-  id             String @id @default(cuid())
+  id             String       @id @default(cuid())
   subscriptionId String
   subscription   Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
   ip             String?
   userAgent      String?
-  createdAt      DateTime @default(now())
+  createdAt      DateTime     @default(now())
+
   @@index([subscriptionId, createdAt])
+}
+
+// One ordered list for the administrator defaults, one per individual user.
+model DomainRuleList {
+  scope String @id
+  rules Json
+  updatedAt DateTime @updatedAt
 }

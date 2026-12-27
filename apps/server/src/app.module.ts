@@ -1,3 +1,6 @@
+import { RoutingService } from "./device-profiles/routing.service";
+import { RoutingController } from "./device-profiles/routing.controller";
+import { DeviceSyncService } from "./device-profiles/device-sync.service";
 import { Module } from "@nestjs/common";
 import { JwtModule } from "@nestjs/jwt";
 import { PrismaService } from "./prisma.service";
@@ -25,6 +28,10 @@ import { RuleSetsController } from "./rule-sets/rule-sets.controller";
 import { RuleSetsService } from "./rule-sets/rule-sets.service";
 import { Acl4ssrRuleSyncService } from "./rule-sets/acl4ssr-rule-sync.service";
 import { HealthController } from "./health.controller";
+import { DeviceProfilesController } from "./device-profiles/device-profiles.controller";
+import { DeviceProfilesService } from "./device-profiles/device-profiles.service";
+import { DeviceCatalogController } from "./device-profiles/device-catalog.controller";
+import { DeviceCatalogService } from "./device-profiles/device-catalog.service";
 
 @Module({
   imports: [
@@ -39,9 +46,12 @@ import { HealthController } from "./health.controller";
     UsersController,
     SubscriptionsController,
     PublicSubscriptionsController,
+    DeviceCatalogController,
     AirportsController,
     ProxyNodesController,
     RuleSetsController,
+    RoutingController,
+    DeviceProfilesController,
   ],
   providers: [
     PrismaService,
@@ -59,6 +69,10 @@ import { HealthController } from "./health.controller";
     NodeParserService,
     OutboundRequestService,
     SecretCryptoService,
+    DeviceProfilesService,
+    RoutingService,
+    DeviceSyncService,
+    DeviceCatalogService,
   ],
 })
 export class AppModule {}

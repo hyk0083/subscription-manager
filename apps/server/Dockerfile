@@ -19,6 +19,6 @@ COPY --from=build /app/apps/server/dist ./apps/server/dist
 COPY --from=build /app/apps/server/dist-seed ./apps/server/dist-seed
 COPY --from=build /app/apps/server/prisma ./apps/server/prisma
 COPY --from=build /app/apps/server/package.json ./apps/server/package.json
-RUN mkdir -p /app/uploads
+RUN mkdir -p /app/uploads /app/data
 EXPOSE 3000
-CMD ["node", "apps/server/dist/main.js"]
+CMD ["sh", "-c", "node apps/server/node_modules/prisma/build/index.js migrate deploy --schema apps/server/prisma/schema.prisma && node apps/server/dist-seed/seed.js && exec node apps/server/dist/main.js"]

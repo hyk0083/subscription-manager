@@ -2,6 +2,7 @@ import {
   ConflictException,
   Injectable,
   NotFoundException,
+  Optional,
 } from "@nestjs/common";
 import {
   AirportStatus,
@@ -16,6 +17,7 @@ import { NodeParserService } from "../proxy-nodes/node-parser.service";
 import { ProxyNodesService } from "../proxy-nodes/proxy-nodes.service";
 import { CreateAirportDto } from "./dto/create-airport.dto";
 import { UpdateAirportDto } from "./dto/update-airport.dto";
+import { DeviceSyncService } from "../device-profiles/device-sync.service";
 
 const fingerprintUrl = (url: string) =>
   createHash("sha256").update(url).digest("hex");
@@ -35,6 +37,7 @@ export class AirportsService {
     private readonly outbound: OutboundRequestService,
     private readonly parser: NodeParserService,
     private readonly nodes: ProxyNodesService,
+    @Optional() private readonly deviceSync?: DeviceSyncService,
   ) {}
 
   private async present(airport: any, includeNodes = false) {
@@ -178,10 +181,22 @@ export class AirportsService {
     try {
       const response = await this.outbound.get(
         this.crypto.decrypt(airport.subscribeUrlCiphertext),
+        { userAgent: "clash.meta", transientRetries: 1 },
       );
       const parsed = this.parser.parseDocument(response.body.toString("utf8"));
       if (!parsed.nodes.length) throw new Error("未识别到 V1 支持的节点协议");
+      const uniqueNodeCount = new Set(
+        parsed.nodes.map((node) => this.parser.fingerprint(node)),
+      ).size;
+      const activeNodeCount = await this.prisma.proxyNode.count({
+        where: { airportId: id, status: ProxyNodeStatus.ACTIVE },
+      });
+      if (activeNodeCount > 0 && uniqueNodeCount * 2 < activeNodeCount)
+        throw new Error(
+          `机场订阅节点数量异常：现有 ${activeNodeCount} 个，本次仅 ${uniqueNodeCount} 个；已保留原节点`,
+        );
       const imported = await this.nodes.upsertAirportNodes(id, parsed.nodes);
+      await this.deviceSync?.refreshForAirport(id);
       const info = this.traffic(response.headers["subscription-userinfo"]);
       await this.prisma.airport.update({
         where: { id },

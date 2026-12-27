@@ -19,19 +19,12 @@ import { UpdateSubscriptionDto } from "./dto/update-subscription.dto";
 import { SubscriptionRendererService } from "../subscription-renderer/subscription-renderer.service";
 import { ProxyNodesService } from "../proxy-nodes/proxy-nodes.service";
 import { NodeParserService } from "../proxy-nodes/node-parser.service";
+import { DeviceCatalogService } from "../device-profiles/device-catalog.service";
+import { subscriptionBase } from "./subscription-base";
+
+export { subscriptionBase } from "./subscription-base";
 
 const uploadDir = join(process.cwd(), "uploads");
-export const subscriptionBase = () => {
-  const domain = process.env.SUBSCRIPTION_DOMAIN?.trim();
-  if (domain) {
-    if (/^https?:\/\//i.test(domain)) return domain.replace(/\/+$/, "");
-    const scheme = process.env.SUBSCRIPTION_SCHEME || "https";
-    return `${scheme}://${domain.replace(/^\/+|\/+$/g, "")}`;
-  }
-  return (
-    process.env.APP_BASE_URL ?? `http://localhost:${process.env.PORT ?? 3000}`
-  ).replace(/\/+$/, "");
-};
 export const generateSubscriptionToken = () =>
   randomBytes(32).toString("base64url");
 const isTokenCollision = (error: unknown) => {
@@ -75,6 +68,7 @@ export class SubscriptionsService {
     private readonly renderer?: SubscriptionRendererService,
     private readonly nodes?: ProxyNodesService,
     private readonly nodeParser?: NodeParserService,
+    private readonly deviceCatalog?: DeviceCatalogService,
   ) {}
 
   private readonly usersInclude = {
@@ -181,7 +175,7 @@ export class SubscriptionsService {
       },
       orderBy: { updatedAt: "desc" },
     });
-    return Promise.all(rows.map(async (row) => {
+    const subscriptions = await Promise.all(rows.map(async (row) => {
       const stats = await this.currentStats(row);
       return {
         id: row.id,
@@ -192,6 +186,8 @@ export class SubscriptionsService {
         ...(stats ? { stats } : {}),
       };
     }));
+    const devices = (await this.deviceCatalog?.subscriptionsForUser(userId)) || [];
+    return [...devices, ...subscriptions];
   }
   async activities(userId: string, isAdmin: boolean) {
     const rows = await this.prisma.subscriptionActivity.findMany({
@@ -220,25 +216,29 @@ export class SubscriptionsService {
         select: { id: true, name: true },
       });
       subscriptionIds = subscriptions.map((subscription) => subscription.id);
-      if (!subscriptionIds.length) return [];
     }
 
-    const nodes = await this.prisma.proxyNode.findMany({
-      where: isAdmin
-        ? { status: "ACTIVE" }
-        : {
-            region: { not: null },
-            status: { in: ["ACTIVE", "UNKNOWN"] },
-            subscriptions: { some: { subscriptionId: { in: subscriptionIds }, enabled: true } },
-          },
-      select: {
-        id: true,
-        name: true,
-        protocol: true,
-        region: true,
-      },
-      orderBy: [{ region: "asc" }, { name: "asc" }],
-    });
+    const legacyNodes =
+      isAdmin || subscriptionIds.length
+        ? await this.prisma.proxyNode.findMany({
+            where: isAdmin
+              ? { status: "ACTIVE" }
+              : {
+                  region: { not: null },
+                  status: { in: ["ACTIVE", "UNKNOWN"] },
+                  subscriptions: { some: { subscriptionId: { in: subscriptionIds }, enabled: true } },
+                },
+            select: { id: true, name: true, protocol: true, region: true },
+            orderBy: [{ region: "asc" }, { name: "asc" }],
+          })
+        : [];
+    const deviceNodes =
+      !isAdmin && this.deviceCatalog
+        ? await this.deviceCatalog.nodesForUser(userId)
+        : [];
+    const nodes = [
+      ...new Map([...legacyNodes, ...deviceNodes].map((node) => [node.id, node])).values(),
+    ];
 
     const regions = new Map<string, {
       nodeIds: Set<string>;

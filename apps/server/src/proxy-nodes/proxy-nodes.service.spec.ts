@@ -319,14 +319,16 @@ describe("ProxyNodesService source cleanup", () => {
         deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       subscriptionNode: {
-        findMany: jest.fn().mockResolvedValue([
-          {
-            subscriptionId: "sub-1",
-            enabled: true,
-            sortOrder: 3,
-            defaultSortOrder: 3,
-          },
-        ]),
+        findMany: jest.fn()
+          .mockResolvedValueOnce([
+            {
+              subscriptionId: "sub-1",
+              enabled: true,
+              sortOrder: 3,
+              defaultSortOrder: 3,
+            },
+          ])
+          .mockResolvedValue([]),
         createMany: jest.fn().mockResolvedValue({ count: 1 }),
         deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
@@ -361,7 +363,6 @@ describe("ProxyNodesService source cleanup", () => {
         sortOrder: 3,
         defaultSortOrder: 3,
       }],
-      skipDuplicates: true,
     });
     expect(tx.proxyNode.deleteMany).toHaveBeenCalledWith({
       where: { id: { in: ["stale-duplicate"] } },

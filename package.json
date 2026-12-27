@@ -11,6 +11,7 @@
     "lint": "npm run lint --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "db:generate": "npm run prisma:generate -w @subscription-manager/server",
-    "db:migrate": "npm run prisma:migrate -w @subscription-manager/server"
+    "db:migrate": "npm run prisma:migrate -w @subscription-manager/server",
+    "db:deploy": "prisma migrate deploy --schema apps/server/prisma/schema.prisma"
   }
 }

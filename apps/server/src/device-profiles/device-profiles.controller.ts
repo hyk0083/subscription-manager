@@ -1,0 +1,41 @@
+import { Body, Controller, Get, Param, Patch, Post, Req, UseGuards } from "@nestjs/common";
+import { UserRole } from "@prisma/client";
+import { RequestWithUser } from "../auth/auth.types";
+import { JwtGuard } from "../auth/jwt.guard";
+import { Roles } from "../auth/roles.decorator";
+import {
+  CreateDeviceProfileDto,
+  UpdateDeviceProfileDto,
+} from "./dto/device-profile.dto";
+import { DeviceProfilesService } from "./device-profiles.service";
+
+@Controller("devices")
+@UseGuards(JwtGuard)
+export class DeviceProfilesController {
+  constructor(private readonly devices: DeviceProfilesService) {}
+
+  @Get()
+  list(@Req() req: RequestWithUser) {
+    return this.devices.list(req.user!);
+  }
+
+  @Post()
+  @Roles(UserRole.ADMIN)
+  create(@Body() dto: CreateDeviceProfileDto) {
+    return this.devices.create(dto);
+  }
+
+  @Patch(":id")
+  update(
+    @Param("id") id: string,
+    @Body() dto: UpdateDeviceProfileDto,
+    @Req() req: RequestWithUser,
+  ) {
+    return this.devices.update(id, dto, req.user!);
+  }
+
+  @Post(":id/rotate")
+  rotate(@Param("id") id: string, @Req() req: RequestWithUser) {
+    return this.devices.rotate(id, req.user!);
+  }
+}

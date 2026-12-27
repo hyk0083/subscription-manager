@@ -11,6 +11,12 @@ type OutboundResponse = {
 };
 
 type ResolvedAddress = { address: string; family: number };
+type OutboundRequestOptions = { userAgent?: string; transientRetries?: number };
+type RetriableError = Error & { transient?: boolean };
+
+const transientStatus = new Set([408, 429, 500, 502, 503, 504]);
+const retriable = (error: Error): RetriableError =>
+  Object.assign(error, { transient: true });
 
 const isBlockedIp = (address: string) => {
   if (
@@ -54,13 +60,29 @@ export class OutboundRequestService {
   private readonly dohEndpoint =
     process.env.AIRPORT_DOH_ENDPOINT || "https://cloudflare-dns.com/dns-query";
 
-  async get(rawUrl: string): Promise<OutboundResponse> {
-    return this.getWithRedirects(rawUrl, 0);
+  async get(
+    rawUrl: string,
+    options: OutboundRequestOptions = {},
+  ): Promise<OutboundResponse> {
+    const retries = Math.max(0, Math.min(1, options.transientRetries || 0));
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await this.getWithRedirects(rawUrl, 0, options);
+      } catch (error) {
+        if (
+          attempt >= retries ||
+          !(error instanceof Error) ||
+          !(error as RetriableError).transient
+        )
+          throw error;
+      }
+    }
   }
 
   private async getWithRedirects(
     rawUrl: string,
     redirects: number,
+    options: OutboundRequestOptions,
   ): Promise<OutboundResponse> {
     let url: URL;
     try {
@@ -84,7 +106,7 @@ export class OutboundRequestService {
           method: "GET",
           timeout: this.timeoutMs,
           headers: {
-            "User-Agent": "Signal-Launcher/1.0",
+            "User-Agent": options.userAgent || "Signal-Launcher/1.0",
             Accept: "application/yaml,text/plain,*/*",
           },
           lookup: (_host, options, callback) =>
@@ -108,20 +130,25 @@ export class OutboundRequestService {
             return void this.getWithRedirects(
               new URL(location, url).toString(),
               redirects + 1,
+              options,
             ).then(resolve, reject);
           }
           if (status < 200 || status >= 300) {
             response.resume();
-            return reject(
-              new BadRequestException(`机场订阅请求失败（HTTP ${status}）`),
+            const error = new BadRequestException(
+              `机场订阅请求失败（HTTP ${status}）`,
             );
+            return reject(transientStatus.has(status) ? retriable(error) : error);
           }
           const chunks: Buffer[] = [];
           let size = 0;
           response.on("data", (chunk: Buffer) => {
             size += chunk.length;
-            if (size > this.maxBytes)
-              request.destroy(new Error("机场订阅响应过大"));
+            if (size > this.maxBytes) {
+              const error = new Error("机场订阅响应过大");
+              Object.assign(error, { transient: false });
+              request.destroy(error);
+            }
             else chunks.push(chunk);
           });
           response.on("end", () =>
@@ -134,15 +161,16 @@ export class OutboundRequestService {
         },
       );
       request.on("timeout", () =>
-        request.destroy(new Error("机场订阅请求超时")),
+        request.destroy(retriable(new Error("机场订阅请求超时"))),
       );
-      request.on("error", (error) =>
-        reject(
+      request.on("error", (error: RetriableError) => {
+        const wrapped =
           error instanceof BadRequestException
             ? error
-            : new BadRequestException(error.message || "机场订阅请求失败"),
-        ),
-      );
+            : new BadRequestException(error.message || "机场订阅请求失败");
+        if (error.transient !== false) retriable(wrapped);
+        reject(wrapped);
+      });
       request.end();
     });
   }

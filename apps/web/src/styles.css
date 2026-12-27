@@ -1086,3 +1086,59 @@ body {
 .composer-draft-alert {
   margin-bottom: 12px;
 }
+
+.device-name-cell,
+.device-url-cell {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+}
+
+.device-url-cell .ant-typography code {
+  display: block;
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.device-binding-list {
+  display: grid;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.device-binding-list .ant-form-item {
+  margin-bottom: 0;
+}
+
+.assigned-source-card {
+  margin-bottom: 16px;
+}
+
+.my-nodes-toolbar {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) repeat(3, minmax(140px, 180px)) auto;
+  gap: 10px;
+  padding: 16px;
+  border-bottom: 1px solid #f0f0f0;
+}
+
+.subscription-name-link {
+  height: auto;
+  padding: 0;
+  font-weight: 600;
+}
+
+@media (max-width: 600px) {
+  .my-nodes-toolbar {
+    grid-template-columns: 1fr;
+  }
+  .device-binding-list .ant-row {
+    align-items: stretch;
+    flex-wrap: wrap !important;
+  }
+  .device-binding-list .ant-col {
+    flex: 1 1 100% !important;
+  }
+}

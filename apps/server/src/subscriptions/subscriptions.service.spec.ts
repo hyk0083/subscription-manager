@@ -196,4 +196,50 @@ describe("SubscriptionsService", () => {
       where: { status: "ACTIVE" },
     }));
   });
+
+  it("adds enabled device profiles to a user's subscriptions", async () => {
+    const prisma = { subscription: { findMany: jest.fn().mockResolvedValue([]) } };
+    const catalog = {
+      subscriptionsForUser: jest.fn().mockResolvedValue([
+        { id: "device", name: "Home OpenClash", status: "ACTIVE" },
+      ]),
+    };
+    const service = new SubscriptionsService(
+      prisma as never,
+      undefined,
+      undefined,
+      undefined,
+      catalog as never,
+    );
+    await expect(service.mine("user-1")).resolves.toEqual([
+      { id: "device", name: "Home OpenClash", status: "ACTIVE" },
+    ]);
+  });
+
+  it("uses device nodes for a user with no legacy subscriptions", async () => {
+    const prisma = {
+      subscription: { findMany: jest.fn().mockResolvedValue([]) },
+      proxyNode: { findMany: jest.fn() },
+    };
+    const catalog = {
+      nodesForUser: jest.fn().mockResolvedValue([
+        { id: "device-hk", name: "HK One", protocol: "anytls", region: "香港" },
+      ]),
+    };
+    const service = new SubscriptionsService(
+      prisma as never,
+      undefined,
+      undefined,
+      undefined,
+      catalog as never,
+    );
+    await expect(service.regionDistribution("user-1", false)).resolves.toEqual([
+      {
+        region: "香港",
+        nodeCount: 1,
+        nodes: [{ id: "device-hk", name: "HK One", protocol: "anytls" }],
+      },
+    ]);
+    expect(prisma.proxyNode.findMany).not.toHaveBeenCalled();
+  });
 });

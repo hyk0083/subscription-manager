@@ -2,6 +2,8 @@
 
 面向订阅的聚合与编排平台。它将多个订阅流汇聚为统一、可维护的节点资源池，并将节点、分流规则和订阅地址组合为可直接使用的客户端订阅。
 
+使用说明见[统一规则与客户端订阅](docs/routing-plans.md)。本分支使用 SQLite，升级前请先查看迁移说明。
+
 ## 核心能力
 
 - **多订阅流聚合**：导入并管理多个订阅源，将订阅信息拆分为最小颗粒度的节点资源便于组装，自动同步节点快照；同步失败时保留原有节点，避免订阅被意外清空。
@@ -42,8 +44,8 @@
 
 - `apps/web`：React + TypeScript + Vite 前端
 - `apps/server`：NestJS + TypeScript 后端
-- `apps/server/prisma`：Prisma schema 与 PostgreSQL 数据模型
-- `docker-compose.yml`：本地 PostgreSQL 环境
+- `apps/server/prisma`：Prisma schema 与 SQLite 数据模型
+- `docker-compose.yml`：应用容器与持久化 SQLite 数据卷
 - `docs`：技术设计与开发文档
 
 系统提供 JWT 登录、管理员用户管理、多用户订阅分配、机场与节点资源池管理，以及通用节点订阅分发能力。规则库可同步 ACL4SSR 分组并标记来源，便于在不同订阅之间复用。
@@ -56,13 +58,18 @@
 cp .env.example .env
 npm install
 npm run db:generate
-docker compose up -d postgres
 npm run db:migrate
 npm run prisma:seed -w @subscription-manager/server
 npm run dev
 ```
 
-默认端口：开发前端 `5173`，容器化前端 `8081`，后端 `3000`，PostgreSQL `5432`。
+默认端口：开发前端 `5173`，容器化前端 `8081`，后端 `3000`。本地 SQLite 文件位于 `apps/server/prisma/dev.db`；Docker 部署使用持久化数据卷。
+
+生产容器会在启动后端前自动应用 SQLite 迁移并初始化管理员：
+
+```bash
+docker compose up -d --build
+```
 
 默认管理员：`admin / admin123456`。生产环境请通过 `.env` 修改密码和 JWT 密钥。
 

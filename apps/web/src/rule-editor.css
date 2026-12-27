@@ -1,0 +1,48 @@
+.combined-rule-drawer .ant-drawer-body { background: #f6f8fb; padding: 20px; }
+.combined-rule-drawer .ant-drawer-footer { padding: 14px 20px; }
+.combined-rule-footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.combined-rule-topbar { display: grid; grid-template-columns: minmax(260px, 1fr) 120px 160px; gap: 18px; align-items: end; background: #fff; border: 1px solid #e8ecf3; border-radius: 14px; padding: 18px; margin-bottom: 16px; }
+.combined-rule-title-field .ant-input { margin-top: 6px; font-size: 16px; font-weight: 600; }
+.combined-rule-switch { height: 32px; display: flex; gap: 8px; align-items: center; }
+.combined-rule-inheritance > div { height: 32px; display: flex; align-items: center; }
+.combined-rule-eyebrow { color: #64748b; font-size: 11px; font-weight: 700; letter-spacing: .12em; }
+.combined-rule-action-card { background: linear-gradient(135deg, #fff 0%, #f8fbff 100%); border: 1px solid #dce6f4; border-radius: 14px; padding: 18px; margin-bottom: 16px; }
+.combined-rule-action-card h5, .combined-rule-panel h5 { margin: 2px 0 0 !important; }
+.combined-rule-action-card > div:first-child { margin-bottom: 14px; }
+.combined-rule-method-grid { display: grid; grid-template-columns: minmax(200px, 1fr) 190px 170px auto; gap: 12px; align-items: end; }
+.combined-rule-method-grid > div { display: grid; gap: 5px; }
+.combined-rule-method-grid .ant-select, .combined-rule-method-grid .ant-input-number { width: 100%; }
+.combined-rule-columns { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(360px, .92fr); gap: 16px; align-items: start; }
+.combined-rule-panel { background: #fff; border: 1px solid #e8ecf3; border-radius: 14px; padding: 18px; min-width: 0; }
+.combined-rule-panel-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 15px; }
+.combined-rule-inherited-list, .combined-rule-local-list { display: grid; gap: 8px; margin-bottom: 16px; }
+.combined-rule-inherited-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: #f6f8fb; border: 1px solid #edf0f5; border-radius: 9px; padding: 8px 10px; }
+.combined-rule-inherited-item.is-excluded { background: #fff7ed; border-color: #fed7aa; }
+.combined-rule-local-list .ant-row { margin-top: 8px; }
+.combined-rule-local-list .ant-select { width: 100%; }
+.combined-rule-reference { display: flex; align-items: center; gap: 8px; background: #f6f8fb; border-radius: 8px; padding: 9px 10px; margin-bottom: 8px; }
+.combined-rule-reference-edit { display: grid; grid-template-columns: minmax(220px, 1fr) auto 36px; gap: 8px; background: #f8fafc; border: 1px solid #e8ecf3; border-radius: 10px; padding: 10px; margin-bottom: 9px; }
+.combined-rule-reference-excludes { grid-column: 1 / -1; width: 100%; }
+.combined-rule-device-summary { display: grid; gap: 8px; background: #f8fafc; border-radius: 10px; padding: 12px; margin-bottom: 14px; }
+.combined-rule-route-fields { display: grid; gap: 14px; margin-bottom: 14px; }
+.combined-rule-route-fields > div { display: grid; gap: 7px; }
+.combined-rule-route-fields .ant-select { width: 100%; }
+.combined-rule-result-summary { background: #f8fafc; border-radius: 10px; padding: 14px; }
+.combined-rule-result-summary ol { color: #475569; margin: 10px 0; padding-left: 22px; }
+.combined-rule-bottom-summary { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.combined-rule-bottom-summary span { background: #eaf2ff; color: #315a98; border-radius: 999px; padding: 4px 10px; font-size: 12px; }
+@media (max-width: 900px) {
+  .combined-rule-topbar { grid-template-columns: 1fr 1fr; }
+  .combined-rule-title-field { grid-column: 1 / -1; }
+  .combined-rule-columns { grid-template-columns: 1fr; }
+  .combined-rule-method-grid { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 560px) {
+  .combined-rule-drawer .ant-drawer-body { padding: 12px; }
+  .combined-rule-topbar { grid-template-columns: 1fr; }
+  .combined-rule-title-field { grid-column: auto; }
+  .combined-rule-reference-edit { grid-template-columns: 1fr auto; }
+  .combined-rule-reference-edit > .ant-radio-group { grid-row: 2; }
+  .combined-rule-footer { align-items: flex-start; flex-direction: column; }
+  .combined-rule-method-grid { grid-template-columns: 1fr; }
+}
