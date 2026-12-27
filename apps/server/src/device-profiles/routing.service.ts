@@ -1,3 +1,4 @@
+import { eventView, summaries } from "./device-usage";
 import { reconcileLibrary } from "./routing-library";
 import { LIBRARY_SCOPE } from "./routing-bootstrap";
 import { describeGroups } from "./routing-metadata";
@@ -74,7 +75,7 @@ export class RoutingService {
     const own=visibleTo(actor);
     const [plans,devices]=await Promise.all([
       this.db.routingPlan.findMany({where:actor.role==='ADMIN'?{}:{OR:[{userId:null},own]},include:{user},orderBy:{id:'asc'}}),
-      this.db.deviceProfile.findMany({where:own,include:{user},orderBy:{id:'asc'}}),
+      this.db.deviceProfile.findMany({where:own,include:{user,downloads:{orderBy:{createdAt:"desc"},take:1}},orderBy:{id:'asc'}}),
     ]);
     const master=plans.find(p=>p.id==='master');
     if(!master)throw new NotFoundException("未初始化默认基础规则");
@@ -92,9 +93,9 @@ export class RoutingService {
 
   async workspace(actor:AuthUser) {
     const {plans,master,devices,revision}=await this.state(actor);
-    const [users,sources,compat]=await Promise.all([
+    const [users,sources,compat,counts]=await Promise.all([
       this.db.user.findMany({where:{...(actor.role==='ADMIN'?{}:{id:actor.id}),status:'ACTIVE'},select:{id:true,username:true}}),
-      listSources(this.db),compatibilityReport(this.db,this.crypto,devices)
+      listSources(this.db),compatibilityReport(this.db,this.crypto,devices),summaries(this.db,devices.map(d=>d.id))
     ]);
     const airports=new Set<string>(),regions=new Set<string>();
     const links=devices.map(d=>{
@@ -102,6 +103,8 @@ export class RoutingService {
       if(Array.isArray(d.sourceGroups)) for(const b of d.sourceGroups as any[]) if(b?.group)airports.add(b.group);
       info.nodes.forEach(n=>regions.add(regionForNodeName(n)));
       return {id:d.id,name:d.name,username:d.user.username,client:d.client,enabled:d.enabled,planId:d.planId,
+        usage:{...(counts.get(d.id)??{total:0,success:0}),latest:d.downloads?.[0]?eventView(d.downloads[0]):null},
+        reusable:d.enabled&&!privateTemplate(this.crypto.decrypt(d.templateCiphertext)),
         ...info,url:subscriptionBase()+'/sub/'+d.token,
         compatibility:{output:info.nodes.length,...compat.get(d.id)}};
     });
@@ -279,37 +282,32 @@ export class RoutingService {
   }
 
   async generate(actor:AuthUser,id:string,body:any){
-    const {plans,master,devices}=await this.editable(actor,body);
+    const {plans,devices}=await this.editable(actor,body);
     const plan=plans.find(p=>p.id===id&&p.userId);
     if(!plan || !plan.userId || plan.user?.status!=='ACTIVE')throw new ForbiddenException('未找到可用的子方案');
     const userId=plan.userId;
     const current=devices.filter(d=>d.userId===userId);
-    const selected=asList(body.deviceIds), clients=asList(body.clients??[]);
-    if(selected.some(key=>!current.some(d=>d.id===key)))throw new ForbiddenException('只能选择方案所属用户的链接');
+    const selected=asList(body.deviceIds??[]), clients=asList(body.clients??[]);
+    if(selected.some(key=>!current.some(d=>d.id===key&&d.planId===id)))throw new ForbiddenException('不能移动其他规则的链接，请刷新页面');
     const compiled=await this.compile(findBase(plans,plan.baseId??DEFAULT_BASE),plan);
-    const root=await this.compile(master);
-    for(const d of current){
-      if(selected.includes(d.id))this.renderForPreview(d,compiled);
-      else if(d.planId===id)this.renderForPreview(d,root);
-    }
     const creates:Prisma.DeviceProfileUncheckedCreateInput[]=[];
     for(const raw of clients){
       if(!Object.values(DeviceClient).includes(raw as DeviceClient))reject('客户端类型无效');
       const client=raw as DeviceClient;
-      if(current.some(d=>selected.includes(d.id)&&d.client===client))continue;
+      if(current.some(d=>d.planId===id&&d.client===client))continue;
       const candidates=client.startsWith('SURGE')?[client]:[DeviceClient.STASH,DeviceClient.SHADOWROCKET,DeviceClient.CLASH_VERGE];
-      const seed=[...current].sort((a,b)=>Number(b.client===client)-Number(a.client===client)).find(d=>d.enabled&&candidates.includes(d.client)&&!/(?:socks5|dialer-proxy|underlying-proxy)/i.test(this.crypto.decrypt(d.templateCiphertext)));
+      const seed=[...current].sort((a,b)=>Number(b.client===client)-Number(a.client===client)).find(d=>d.enabled&&candidates.includes(d.client)&&!privateTemplate(this.crypto.decrypt(d.templateCiphertext)));
       if(!seed)reject('缺少可复用的非私有客户端模板，请先由管理员配置：'+client);
       const token=randomBytes(32).toString('base64url');
       this.renderForPreview({...seed,client,token},compiled);
       creates.push({userId:plan.userId,client,name:nameFor(client,plan.name),templateCiphertext:this.crypto.encrypt(this.crypto.decrypt(seed.templateCiphertext)),token,
         enabled:true,planId:id,rules:[],sourceGroups:seed.sourceGroups??Prisma.DbNull,enableVless:seed.enableVless});
     }
+    if(!creates.length)return this.workspace(actor);
     await this.db.$transaction(async tx=>{
-      await tx.deviceProfile.updateMany({where:{userId,planId:id,id:{notIn:selected}},data:{planId:null}});
-      if(selected.length) await tx.deviceProfile.updateMany({where:{userId,id:{in:selected}},data:{planId:id}});
+      const changed=await tx.routingPlan.updateMany({where:{id,version:plan.version},data:{version:{increment:1}}});
+      if(!changed.count)throw new ConflictException('页面已过期，请刷新');
       for(const data of creates) await tx.deviceProfile.create({data});
-      await tx.routingPlan.update({where:{id,version:plan.version},data:{version:{increment:1}}});
     });
     return this.workspace(actor);
   }
@@ -319,3 +317,5 @@ function nameFor(client:DeviceClient,name:string){
   const labels={OPENCLASH:'OpenClash',CLASH_VERGE:'Clash Verge',SURGE_MAC:'Surge Mac',SURGE_IOS:'Surge iOS',STASH:'Stash',SHADOWROCKET:'Shadowrocket'};
   return name.slice(0,60)+' · '+labels[client];
 }
+
+const privateTemplate=(s:string)=>/(?:socks5|dialer-proxy|underlying-proxy)/i.test(s);

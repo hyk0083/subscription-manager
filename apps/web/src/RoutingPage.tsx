@@ -6,7 +6,7 @@ import { RuleEditor } from "./RuleEditor";
 import { PlanLinks } from "./PlanLinks";
 import "./routing.css";
 
-type Props = {isAdmin:boolean; request:RequestFn; onChanged:()=>void; legacy?:ReactNode; renderSettings?:(id:string,done:()=>void)=>ReactNode};
+type Props = {isAdmin:boolean; request:RequestFn; onChanged:()=>void; legacy?:ReactNode; renderSettings?:(id:string,done:()=>void,plan:{id:string;userId:string})=>ReactNode};
 type HistoryItem={id:string;createdAt:string;count:number};
 type Group={id:string; value:Override; base?:Rule; name:string;enabled:boolean;action:Action;state:string;size:number};
 type Tab="groups"|"links"|"settings";
@@ -298,7 +298,7 @@ export function RoutingPage({request,isAdmin,onChanged,renderSettings,legacy}:Pr
       {preview&&<><Input.Search placeholder="搜索域名或策略" value={lookup} onChange={e=>setLookup(e.target.value)}/><Table size="small" rowKey={(_,i)=>String(i)} pagination={{pageSize:15}} dataSource={preview.rows.filter(r=>(r.domain+' '+r.policy).toLowerCase().includes(lookup.toLowerCase()))} columns={[{title:"条件",render:(_,r)=>r.match+" · "+r.domain},{title:"策略",dataIndex:"policy"},{title:"来源",dataIndex:"origin"}]}/></>}</>}
     </section>}
    </>}
-   {settingsId!==undefined&&renderSettings?.(settingsId,()=>{setSettingsId(undefined);void load();onChanged()})}
+   {settingsId!==undefined&&plan&&renderSettings?.(settingsId,()=>{setSettingsId(undefined);void load();onChanged()},plan)}
    <Modal title="新建规则" open={showNew} okText="创建规则" cancelText="取消" confirmLoading={saving} onOk={create} onCancel={()=>setShowNew(false)}>
      <div className="rp-settings"><label>规则名称<Input placeholder="例如 手机端" maxLength={80} value={newName} onChange={e=>setNewName(e.target.value)}/></label>
      <label>继承自<Select value={newBaseId} onChange={setNewBaseId} options={w.bases.map(item=>({value:item.id,label:item.name}))}/></label>

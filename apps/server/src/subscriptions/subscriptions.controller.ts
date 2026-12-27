@@ -235,7 +235,19 @@ export class PublicSubscriptionsController {
     @Res() res: Response,
     @Headers("user-agent") userAgent?: string,
   ) {
-    const device = await this.devices.publicFile(identifier);
+    let device: Awaited<ReturnType<DeviceProfilesService["publicFile"]>>;
+    if (req.method === "GET" && /^[A-Za-z0-9_-]{43}$/.test(identifier)) {
+      let recorded = false;
+      const record = (code: number) => {
+        if (recorded) return;
+        recorded = true;
+        void this.devices.recordDownload(identifier, userAgent, code, device)
+          .catch(() => console.warn("未能保存设备下载记录"));
+      };
+      res.once("finish", () => record(res.statusCode));
+      res.once("close", () => { if (!res.writableFinished) record(0); });
+    }
+    device = await this.devices.publicFile(identifier);
     if (device) {
       res
         .type(device.extension === "conf" ? "text/plain; charset=utf-8" : "application/yaml")

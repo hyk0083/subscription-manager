@@ -33,6 +33,7 @@ class DeviceSourcesDto {
 }
 
 export class CreateDeviceProfileDto extends DeviceSourcesDto {
+  @IsOptional() @IsString() @MinLength(1) planId?: string;
   @IsString() userId!: string;
   @IsString() @MinLength(1) @MaxLength(80) name!: string;
   @IsEnum(DeviceClient) client!: DeviceClient;

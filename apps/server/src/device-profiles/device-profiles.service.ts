@@ -1,3 +1,4 @@
+import { downloadAgent, eventView, fileStats, successful, versionOf } from "./device-usage";
 import { DeviceSyncService, validateSources } from "./device-sync.service";
 import { RoutingService } from "./routing.service";
 import {
@@ -78,6 +79,8 @@ export class DeviceProfilesService {
     const user = await this.prisma.user.findUnique({ where: { id: dto.userId } });
     if (!user) throw new NotFoundException("用户不存在");
     if (user.status !== UserStatus.ACTIVE) throw new BadRequestException("目标用户已停用");
+    if (dto.planId && !await this.prisma.routingPlan.findFirst({ where: { id: dto.planId, userId: dto.userId } }))
+      throw new BadRequestException("请选择所属用户的子规则");
     validateDeviceTemplate(dto.client, dto.template);
     const rules = normalizeDeviceRules(dto.rules ?? []);
     if (rules.length) throw new BadRequestException("请在规则管理中添加规则");
@@ -90,6 +93,7 @@ export class DeviceProfilesService {
         const row = await this.prisma.deviceProfile.create({
           data: {
             userId: dto.userId,
+            planId: dto.planId,
             name: dto.name.trim(),
             client: dto.client,
             templateCiphertext: this.crypto.encrypt(dto.template),
@@ -161,7 +165,7 @@ export class DeviceProfilesService {
       try {
         const row = await this.prisma.deviceProfile.update({
           where: { id },
-          data: { token },
+          data: { token, downloads: { deleteMany: {} } },
           select,
         });
         return this.serialize(row, actor.role === UserRole.ADMIN);
@@ -170,6 +174,39 @@ export class DeviceProfilesService {
       }
     }
     throw new BadRequestException("无法生成唯一设备链接，请重试");
+  }
+
+  async usage(id: string, actor: AuthUser) {
+    const row = await this.owned(id, actor);
+    const where = { deviceId: id };
+    const [total, success, rows] = await this.prisma.$transaction([
+      this.prisma.deviceDownload.count({ where }),
+      this.prisma.deviceDownload.count({ where: { ...where, status: { in: successful } } }),
+      this.prisma.deviceDownload.findMany({ where, orderBy: { createdAt: "desc" }, take: 50 }),
+    ]);
+    let current: string | undefined;
+    if (rows.length && row.enabled) {
+      try {
+        const file = await this.publicFile(row.token);
+        if (file) current = versionOf(file.content);
+      } catch { /* Keep history available even when current rendering fails. */ }
+    }
+    const events = rows.map(event => eventView(event, current));
+    return { total, success, events, latest: events[0] ?? null };
+  }
+
+  async recordDownload(token: string, agent: string | undefined, httpStatus: number,
+    file?: { content: string; client: DeviceClient }) {
+    const status = !httpStatus ? "INTERRUPTED" : httpStatus === 304 ? "NOT_MODIFIED"
+      : file && httpStatus === 200 ? "SENT" : "FAILED";
+    const stats = file && (status === "SENT" || status === "NOT_MODIFIED") ? fileStats(file.client, file.content) : {};
+    await this.prisma.$transaction(async tx => {
+      const device = await tx.deviceProfile.findUnique({ where: { token }, select: { id: true } });
+      if (device) await tx.deviceDownload.create({ data: {
+        deviceId: device.id, status, httpStatus, agent: downloadAgent(agent),
+        bytes: status === "SENT" && file ? Buffer.byteLength(file.content) : 0, ...stats,
+      } });
+    });
   }
 
   async publicFile(token: string) {

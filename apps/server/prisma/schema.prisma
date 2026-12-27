@@ -116,6 +116,7 @@ model RoutingPlan {
 }
 
 model DeviceProfile {
+  downloads DeviceDownload[]
   enableVless Boolean @default(false)
   planId String?
   plan RoutingPlan? @relation(fields:[planId], references:[id], onDelete:SetNull)
@@ -407,4 +408,21 @@ model DomainRuleList {
   scope String @id
   rules Json
   updatedAt DateTime @updatedAt
+}
+
+model DeviceDownload {
+  id        String        @id @default(cuid())
+  deviceId  String
+  device    DeviceProfile @relation(fields: [deviceId], references: [id], onDelete: Cascade)
+  createdAt DateTime      @default(now())
+  status    String
+  httpStatus Int
+  agent     String
+  bytes     Int
+  version   String?
+  nodes     Int?
+  groups    Int?
+  rules     Int?
+
+  @@index([deviceId, createdAt])
 }

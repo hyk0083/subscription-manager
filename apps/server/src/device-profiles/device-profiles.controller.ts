@@ -19,6 +19,11 @@ export class DeviceProfilesController {
     return this.devices.list(req.user!);
   }
 
+  @Get(":id/usage")
+  usage(@Param("id") id: string, @Req() req: RequestWithUser) {
+    return this.devices.usage(id, req.user!);
+  }
+
   @Post()
   @Roles(UserRole.ADMIN)
   create(@Body() dto: CreateDeviceProfileDto) {

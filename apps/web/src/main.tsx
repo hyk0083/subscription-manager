@@ -700,12 +700,13 @@ function Console({ user, onLogout }: { user: User; onLogout: () => void }) {
     setPage(key);
     setMobileMenuOpen(false);
   };
-  const renderDeviceSettings = (id: string, onClose: () => void) => {
+  const renderDeviceSettings = (id: string, onClose: () => void, plan: {id:string; userId:string}) => {
     const device = id ? deviceProfiles.find((item) => item.id === id) : null;
     if (id && !device)
       return <Result status="404" title="设备模板不存在" subTitle="请刷新规则工作区后重试。" extra={<Button onClick={onClose}>关闭</Button>} />;
     return (
       <DeviceProfileEditor
+        plan={plan}
         open
         item={device || null}
         users={users}
@@ -1384,6 +1385,7 @@ const copyDeviceCredential = async (url: string, deviceName: string) => {
 };
 
 function DeviceProfileEditor({
+  plan,
   open,
   item,
   users,
@@ -1391,6 +1393,7 @@ function DeviceProfileEditor({
   onClose,
   onSaved,
 }: {
+  plan: {id:string; userId:string};
   open: boolean;
   item: DeviceProfile | null;
   users: User[];
@@ -1405,7 +1408,7 @@ function DeviceProfileEditor({
   useEffect(() => {
     if (!open) return;
     form.setFieldsValue({
-      userId: item?.userId,
+      userId: item?.userId ?? plan.userId,
       name: item?.name,
       client: item?.client,
       template: undefined,
@@ -1413,7 +1416,7 @@ function DeviceProfileEditor({
       enableVless: item?.enableVless ?? item?.client === "SURGE_MAC",
       sourceGroups: item?.sourceGroups || [],
     });
-  }, [open, item, form]);
+  }, [open, item, form, plan.userId]);
   const submit = async () => {
     const values = await form.validateFields();
     const payload: Record<string, unknown> = {};
@@ -1426,7 +1429,8 @@ function DeviceProfileEditor({
       group: binding.group.trim(),
     }));
     if (!editing) {
-      payload.userId = values.userId;
+      payload.userId = plan.userId;
+      payload.planId = plan.id;
       payload.client = values.client;
       payload.rules = [];
     }
@@ -1470,7 +1474,7 @@ function DeviceProfileEditor({
               <Col xs={24} md={12}>
                 <Form.Item name="userId" label="所属用户" rules={[{ required: true, message: "请选择用户" }]}>
                   <Select
-                    placeholder="选择用户"
+                    disabled placeholder="选择用户"
                     options={users.map((user) => ({ label: user.username, value: user.id }))}
                   />
                 </Form.Item>

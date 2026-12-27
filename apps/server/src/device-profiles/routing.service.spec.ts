@@ -7,6 +7,7 @@ const child = { ...master,id:"child",userId:user.id,user:{username:user.username
 const profile={id:"mac",userId:user.id,user:child.user,enabled:true,planId:"child",updatedAt:new Date(),client:"SURGE_MAC",name:"Laptop",templateCiphertext:"example",token:"a".repeat(43)};
 function fixture(){
  const db={
+  deviceDownload:{groupBy:jest.fn().mockResolvedValue([])},
   domainRuleList:{findUnique:jest.fn().mockResolvedValue(null)},
   routingPlan:{findMany:jest.fn().mockResolvedValue([master,child]),updateMany:jest.fn()},
   user:{findMany:jest.fn().mockResolvedValue([user])},
@@ -90,4 +91,13 @@ describe("independent routing bases",()=>{
     await expect(service.save(user,child.id,{revision,baseId:"master",rules:[]})).rejects.toThrow(/不兼容/);
     expect(db.routingPlan.updateMany).not.toHaveBeenCalled();
   });
+});
+
+it("leaves an existing client in place and rejects moving another link",async()=>{
+ const {db,service}=fixture();
+ db.deviceProfile.findMany.mockResolvedValue([profile,{...profile,id:"another",planId:"elsewhere"}]);
+ const {revision}=await service.workspace(user);
+ const result=await service.generate(user,"child",{revision,clients:["SURGE_MAC","SURGE_MAC"]});
+ expect(result.devices.map(d=>d.planId)).toEqual(["child","elsewhere"]);
+ await expect(service.generate(user,"child",{revision,deviceIds:["another"]})).rejects.toThrow(ForbiddenException);
 });
