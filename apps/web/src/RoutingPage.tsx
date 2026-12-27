@@ -1,3 +1,5 @@
+import { MigrationAssistant } from "./MigrationAssistant";
+import { savePlanImport } from "./save-plan-import";
 import { useEffect, useState, useMemo, type ReactNode } from "react";
 import { Alert, Button, Dropdown, Empty, Input, List, Modal, Select, Spin, Switch, Table, Tabs, Tag, Tooltip, message } from "antd";
 import { ApartmentOutlined, AppleFilled, ArrowLeftOutlined, ArrowDownOutlined, ArrowUpOutlined, CheckCircleFilled, CloudOutlined, CopyOutlined, DatabaseOutlined, DeleteOutlined, DesktopOutlined, EyeOutlined, GlobalOutlined, GoogleOutlined, HistoryOutlined, HomeOutlined, LinkOutlined, MobileOutlined, MoreOutlined, PlayCircleFilled, PlusOutlined, ReloadOutlined, RightOutlined, RobotOutlined, SearchOutlined, SendOutlined, SettingOutlined, SwapOutlined, ThunderboltFilled, YoutubeFilled } from "@ant-design/icons";
@@ -37,9 +39,8 @@ function rowsOf(base:BasePlan,plan?:Plan):Group[]{
   return ids.map(id=>{
     const base=map.get(id), delta=local.get(id), value=plan?(delta||{id}):base!;
     const except=new Set([...(base?.excluded||[]),...(delta?.excluded||[])].map(s=>s.toLowerCase()));
-    const flows=[...(base?.flows||[]),...(delta?.flows||[])];
     const refs=[...(base?.refs||[]),...(delta?.refs||[])];
-    const size=flows.filter(x=>!except.has(x.domain.toLowerCase())).length+refs.reduce((n,r)=>n+Math.max(0,(r.count||0)-r.excluded.length),0);
+    const size=(base?.flows||[]).filter(x=>!except.has(x.domain.toLowerCase())&&!except.has((x.match+"|"+x.domain).toLowerCase())).length+(delta?.flows||[]).length+refs.reduce((n,r)=>n+Math.max(0,(r.count||0)-r.excluded.length),0);
     const enabled=delta?.enabled??base?.enabled??true;
     const state=!plan?"基础":!base?"新增":!delta?"继承":!enabled?"已停用":"已修改";
     return {id,value,base:plan?base:undefined,enabled,state,name:delta?.name||base?.name||"未命名",action:delta?.action||base?.action||{type:"DIRECT"},size};
@@ -48,6 +49,7 @@ function rowsOf(base:BasePlan,plan?:Plan):Group[]{
 function groupStats(g:Group,devices:Link[]){
   const a=g.action;
   if(a.type==="DIRECT"||a.type==="REJECT")return {method:methods[a.type],count:"—"};
+  if(a.type==="select"&&a.members?.length===1&&!a.airports?.length&&!a.regions?.length&&devices.some(d=>d.nodes.includes(a.members![0]))) return {method:"指定节点",count:1};
   const counts=devices.map(d=>{
     if(a.type==="policy"){
       const members=d.groupInfo?.[a.policy||""]?.members||[];
@@ -76,7 +78,7 @@ const linkSet=(w:Workspace,plan:Plan|undefined,base?:BasePlan)=> {
 };
 function rowKeyHandler(f:()=>void){return (e:React.KeyboardEvent)=>{if(e.key==="Enter"&&e.target===e.currentTarget)f()}}
 
-export function RoutingPage({request,isAdmin,onChanged,renderSettings,legacy}:Props){
+export function RoutingPage({request,isAdmin,onChanged,legacy}:Props){
  const [w,setW]=useState<Workspace>();
  const [selected,setSelected]=useState("");
  const [tab,setTab]=useState<Tab>("groups");
@@ -88,7 +90,7 @@ export function RoutingPage({request,isAdmin,onChanged,renderSettings,legacy}:Pr
  const [showNewBase,setShowNewBase]=useState(false),[newBaseName,setNewBaseName]=useState(""),[copyFrom,setCopyFrom]=useState<string>();
  const [collapsed,setCollapsed]=useState<Set<string>>(new Set());
  const [pendingBaseId,setPendingBaseId]=useState<string>();
- const [settingsId,setSettingsId]=useState<string>();
+ const [importing,setImporting]=useState(false);
  const [history,setHistory]=useState<HistoryItem[]>();
  const [name,setName]=useState(""),[fallback,setFallback]=useState<string|null>(null);
  const [preview,setPreview]=useState<Preview>(),[lookup,setLookup]=useState(""),[loading,setLoading]=useState(false);
@@ -200,6 +202,7 @@ export function RoutingPage({request,isAdmin,onChanged,renderSettings,legacy}:Pr
      </div>
      <SpaceBox>
        {!selected&&<>{isAdmin&&<Button icon={<PlusOutlined/>} onClick={()=>{setNewBaseName("");setCopyFrom(undefined);setShowNewBase(true)}}>新建基础规则</Button>}<Button type="primary" icon={<PlusOutlined/>} onClick={()=>newChild(w.bases[0].id)}>新建子规则</Button></>}
+       {plan&&!editing&&(tab==="groups"||tab==="links")&&<Button onClick={()=>setImporting(true)}>导入分流规则</Button>}
        {selected&&!editing&&tab==="groups"&&!readOnly&&<Button type="primary" icon={<PlusOutlined/>} onClick={()=>launch()}>新建节点组</Button>}
        {editing?.base&&editing.state!=="继承"&&<Button icon={<ReloadOutlined/>} onClick={()=>{if(window.confirm("恢复这个节点组的基础规则设置，放弃本组的个人修改？"))void reset(editing.id)}} disabled={saving}>恢复继承</Button>}
      </SpaceBox>
@@ -279,7 +282,7 @@ export function RoutingPage({request,isAdmin,onChanged,renderSettings,legacy}:Pr
        <div className="rp-caption">默认兜底 · {plan?.fallback||base?.fallback||devices[0]?.fallback||"沿用客户端设置"}　<button className="rp-link" onClick={()=>setTab("settings")}>基础设置</button></div>
      </section>
     </>}
-    {tab==="links"&&plan&&<PlanLinks workspace={w} plan={plan} request={request} isAdmin={isAdmin} onUpdate={next=>{setW(next);onChanged()}} onSettings={setSettingsId}/>}
+    {tab==="links"&&plan&&<PlanLinks key={plan.id} workspace={w} plan={plan} request={request} isAdmin={isAdmin} onUpdate={next=>{setW(next);onChanged()}}/>}
     {tab==="settings"&&<section className="rp-panel rp-settings">
       <h2>基础设置</h2>
       <label>规则名称<Input maxLength={80} disabled={readOnly} value={name} onChange={e=>setName(e.target.value)}/></label>
@@ -298,7 +301,9 @@ export function RoutingPage({request,isAdmin,onChanged,renderSettings,legacy}:Pr
       {preview&&<><Input.Search placeholder="搜索域名或策略" value={lookup} onChange={e=>setLookup(e.target.value)}/><Table size="small" rowKey={(_,i)=>String(i)} pagination={{pageSize:15}} dataSource={preview.rows.filter(r=>(r.domain+' '+r.policy).toLowerCase().includes(lookup.toLowerCase()))} columns={[{title:"条件",render:(_,r)=>r.match+" · "+r.domain},{title:"策略",dataIndex:"policy"},{title:"来源",dataIndex:"origin"}]}/></>}</>}
     </section>}
    </>}
-   {settingsId!==undefined&&plan&&renderSettings?.(settingsId,()=>{setSettingsId(undefined);void load();onChanged()},plan)}
+   {importing&&plan&&<MigrationAssistant key={plan.id} workspace={w} plan={plan} client={null}
+     close={()=>setImporting(false)} generate={async()=>{}}
+     save={async rules=>{const next=await savePlanImport(request,w,plan,rules,"");setW(next);setError("");onChanged()}}/>}
    <Modal title="新建规则" open={showNew} okText="创建规则" cancelText="取消" confirmLoading={saving} onOk={create} onCancel={()=>setShowNew(false)}>
      <div className="rp-settings"><label>规则名称<Input placeholder="例如 手机端" maxLength={80} value={newName} onChange={e=>setNewName(e.target.value)}/></label>
      <label>继承自<Select value={newBaseId} onChange={setNewBaseId} options={w.bases.map(item=>({value:item.id,label:item.name}))}/></label>

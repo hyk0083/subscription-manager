@@ -1,3 +1,4 @@
+import {applyNetwork, validateNetwork, NetworkSettings} from "./client-network";
 import { eventView, summaries } from "./device-usage";
 import { reconcileLibrary } from "./routing-library";
 import { LIBRARY_SCOPE } from "./routing-bootstrap";
@@ -32,23 +33,26 @@ const json = (input:unknown) => input as Prisma.InputJsonValue;
 const rulesOf = (plan?: RoutingPlan) => (plan?.rules || []) as unknown as Override[];
 const idsOf = (entries:Override[]) => [...new Set(entries.flatMap(r => (r.refs||[]).filter(x=>x.mode==='dynamic').map(x=>x.sourceId)))];
 const publicRules = (plan:RoutingPlan) => rulesOf(plan).map(r=>({...r,refs:r.refs?.map(({snapshot,...ref})=>({...ref,count:snapshot?.length}))}));
-type Version = {baseId?:string|null;order?:string[];id:string;createdAt:string;name:string;rules:Override[];fallback:string|null};
+type ClientOptions = Partial<Record<DeviceClient,NetworkSettings>>;
+const optionsOf=(p?:RoutingPlan):ClientOptions=>(p?.network??{}) as ClientOptions;
+type Version = {network?:ClientOptions;baseId?:string|null;order?:string[];id:string;createdAt:string;name:string;rules:Override[];fallback:string|null};
 type Profile = Pick<DeviceProfile,'id'|'planId'|'userId'|'client'|'templateCiphertext'|'token'|'updatedAt'> & {sourceGroups?:unknown};
-type Output = ReturnType<typeof compileRules> & {fallback:string|null;baseline?:Rule[]};
+type Output = ReturnType<typeof compileRules> & {fallback:string|null;baseline?:Rule[];network:ClientOptions};
 
 export function compilePlan(master:RoutingPlan,plan:RoutingPlan|undefined,flows:Map<string,Flow[]>,strict=true):Output {
   const order = new Map((Array.isArray(plan?.groupOrder)?plan.groupOrder:[]).map((id,i)=>[id,i]));
   const arranged = (items:Override[])=>items.slice().sort((a,b)=>(order.get(a.id)??Infinity)-(order.get(b.id)??Infinity));
   const result=compileRules(arranged(rulesOf(master)) as Rule[], arranged(rulesOf(plan)),flows);
   if(strict && result.conflicts.length) reject(result.conflicts.slice(0,4).join('；'));
-  return {...result,fallback:plan?.fallback ?? master.fallback};
+  return {...result,network:optionsOf(plan),fallback:plan?.fallback ?? master.fallback};
 }
 function render(profile:Profile,template:string,compiled:Output) {
   const reconciled=reconcileLibrary(profile.client,template,compiled.baseline||[],compiled.rows);
   template=reconciled.template;
   const lines=reconciled.rows.map(r=>[r.match,r.domain,r.policy,...(r.noResolve?['no-resolve']:[])].join(','));
   const withGroups=compiled.groups.length ? applyGroups(profile.client,template,compiled.groups) : template;
-  return renderRouting(profile.client,withGroups,lines,compiled.fallback,subscriptionBase()+'/sub/'+profile.token);
+  const content=renderRouting(profile.client,withGroups,lines,compiled.fallback,subscriptionBase()+'/sub/'+profile.token);
+  return applyNetwork(profile.client,content,compiled.network[profile.client]);
 }
 function asList(input:unknown):string[] {
   if(!Array.isArray(input) || input.some(s=>typeof s!=='string'))reject('请选择有效订阅');
@@ -102,7 +106,7 @@ export class RoutingService {
       const info=this.inspect(d);
       if(Array.isArray(d.sourceGroups)) for(const b of d.sourceGroups as any[]) if(b?.group)airports.add(b.group);
       info.nodes.forEach(n=>regions.add(regionForNodeName(n)));
-      return {id:d.id,name:d.name,username:d.user.username,client:d.client,enabled:d.enabled,planId:d.planId,
+      return {network:optionsOf(plans.find(p=>p.id===d.planId&&p.userId===d.userId))[d.client],id:d.id,name:d.name,username:d.user.username,client:d.client,enabled:d.enabled,planId:d.planId,
         usage:{...(counts.get(d.id)??{total:0,success:0}),latest:d.downloads?.[0]?eventView(d.downloads[0]):null},
         reusable:d.enabled&&!privateTemplate(this.crypto.decrypt(d.templateCiphertext)),
         ...info,url:subscriptionBase()+'/sub/'+d.token,
@@ -113,7 +117,7 @@ export class RoutingService {
     }));
     return {revision,actorId:actor.id,bases,users,sources,devices:links,airports:[...airports],regions:[...regions],
       common:publicRules(master),fallback:master.fallback,plans:plans.filter(p=>p.userId).map(p=>({
-        id:p.id,baseId:p.baseId??DEFAULT_BASE,name:p.name,userId:p.userId,username:p.user?.username,order:p.groupOrder||[],rules:publicRules(p),fallback:p.fallback
+        network:optionsOf(p),id:p.id,baseId:p.baseId??DEFAULT_BASE,name:p.name,userId:p.userId,username:p.user?.username,order:p.groupOrder||[],rules:publicRules(p),fallback:p.fallback
       }))};
   }
 
@@ -247,7 +251,13 @@ export class RoutingService {
     const nextOrder=common?[]:old?old.order||[]:body.order!==undefined?asList(body.order):asList(plan.groupOrder||[]);
     const validIds=new Set([...rulesOf(master),...rules].map(r=>r.id));
     const groupOrder=nextOrder.filter(k=>validIds.has(k));
-    const draft:RoutingPlan={...plan,baseId,name,groupOrder,rules:rules as unknown as Prisma.JsonValue,fallback};
+    const network:ClientOptions={...(old?.network??optionsOf(plan))};
+    if(body.clientSettings!==undefined){
+      const client=body.clientSettings?.client;
+      if(common || restore || !Object.values(DeviceClient).includes(client))reject('请选择子规则的有效客户端');
+      network[client as DeviceClient]=validateNetwork(client,body.clientSettings.settings);
+    }
+    const draft:RoutingPlan={...plan,network:network as Prisma.JsonValue,baseId,name,groupOrder,rules:rules as unknown as Prisma.JsonValue,fallback};
     const root=common?draft:master;
     const next=common?undefined:draft;
     if(common) {
@@ -273,9 +283,9 @@ export class RoutingService {
       }
       this.renderForPreview(d,output);
     }
-    const snapshot={baseId:plan.baseId,order:plan.groupOrder||[],id:randomUUID(),createdAt:new Date().toISOString(),name:plan.name,rules:rulesOf(plan),fallback:plan.fallback};
+    const snapshot={network:optionsOf(plan),baseId:plan.baseId,order:plan.groupOrder||[],id:randomUUID(),createdAt:new Date().toISOString(),name:plan.name,rules:rulesOf(plan),fallback:plan.fallback};
     const update=await this.db.routingPlan.updateMany({where:{id,version:plan.version},data:{
-      baseId,name,fallback,groupOrder,rules:json(rules),history:json([snapshot,...history].slice(0,10)),version:{increment:1}
+      network:json(network),baseId,name,fallback,groupOrder,rules:json(rules),history:json([snapshot,...history].slice(0,10)),version:{increment:1}
     }});
     if(!update.count)throw new ConflictException('页面已过期，请刷新');
     return this.workspace(actor);
@@ -290,6 +300,7 @@ export class RoutingService {
     const selected=asList(body.deviceIds??[]), clients=asList(body.clients??[]);
     if(selected.some(key=>!current.some(d=>d.id===key&&d.planId===id)))throw new ForbiddenException('不能移动其他规则的链接，请刷新页面');
     const compiled=await this.compile(findBase(plans,plan.baseId??DEFAULT_BASE),plan);
+    if(clients.length!==1)reject('每次请选择一个客户端生成链接');
     const creates:Prisma.DeviceProfileUncheckedCreateInput[]=[];
     for(const raw of clients){
       if(!Object.values(DeviceClient).includes(raw as DeviceClient))reject('客户端类型无效');
@@ -314,7 +325,7 @@ export class RoutingService {
 }
 
 function nameFor(client:DeviceClient,name:string){
-  const labels={OPENCLASH:'OpenClash',CLASH_VERGE:'Clash Verge',SURGE_MAC:'Surge Mac',SURGE_IOS:'Surge iOS',STASH:'Stash',SHADOWROCKET:'Shadowrocket'};
+  const labels={OPENCLASH:'OpenClash',CLASH_VERGE:'Clash Verge',SURGE_MAC:'Surge 新版',SURGE_IOS:'Surge 旧版',STASH:'Stash',SHADOWROCKET:'Shadowrocket'};
   return name.slice(0,60)+' · '+labels[client];
 }
 

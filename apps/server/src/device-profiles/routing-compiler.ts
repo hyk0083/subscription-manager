@@ -97,7 +97,7 @@ const referenceList = (
 };
 
 const applyExclusions = (flows: Flow[], exclusions: Set<string>) =>
-  flows.filter((flow) => !exclusions.has(excludedKey(flow.domain)));
+  flows.filter((flow) => !exclusions.has(excludedKey(flow.domain)) && !exclusions.has(flowKey(flow).toLowerCase()));
 
 const actionPolicy = (
   action: Action,

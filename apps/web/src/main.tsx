@@ -851,7 +851,7 @@ function Console({ user, onLogout }: { user: User; onLogout: () => void }) {
             />
           )}
           {page === "rules" && <RoutingPage isAdmin={isAdmin} request={request} onChanged={refresh} legacy={isAdmin ? <RuleSetsView /> : undefined} renderSettings={isAdmin ? renderDeviceSettings : undefined} />}
-          {page === "settings" && <><SettingsView />{isAdmin && <LegacySubscriptionsTool traditional={<SubscriptionsView items={subscriptions.filter((item) => !item.client)} users={users} isAdmin loading={loading} statsFor={subscriptionStats} onCopy={copy} onRefresh={refresh} onEdit={(item, tab = "basic") => { setEditSubscriptionTab(tab); setEditSubscription(item); }} onViewNodes={() => undefined} onManageRules={() => setPage("rules")} />} onCreateNodePool={() => setNodePoolCreateOpen(true)} onUpload={() => setUploadOpen(true)} />}</>}
+          {page === "settings" && <><SettingsView />{isAdmin && <TemplateTools renderEditor={renderDeviceSettings}/>}{isAdmin && <LegacySubscriptionsTool traditional={<SubscriptionsView items={subscriptions.filter((item) => !item.client)} users={users} isAdmin loading={loading} statsFor={subscriptionStats} onCopy={copy} onRefresh={refresh} onEdit={(item, tab = "basic") => { setEditSubscriptionTab(tab); setEditSubscription(item); }} onViewNodes={() => undefined} onManageRules={() => setPage("rules")} />} onCreateNodePool={() => setNodePoolCreateOpen(true)} onUpload={() => setUploadOpen(true)} />}</>}
         </Content>
       </Layout>
       <UploadSubscription
@@ -1311,8 +1311,8 @@ function SubscriptionCard({
 const deviceClientLabels: Record<DeviceClient, string> = {
   OPENCLASH: "Home OpenClash / Mihomo",
   CLASH_VERGE: "Clash Verge",
-  SURGE_MAC: "Surge Mac",
-  SURGE_IOS: "Surge iOS",
+  SURGE_MAC: "Surge 新版",
+  SURGE_IOS: "Surge 旧版",
   STASH: "Stash",
   SHADOWROCKET: "Shadowrocket",
 };
@@ -1384,6 +1384,26 @@ const copyDeviceCredential = async (url: string, deviceName: string) => {
   });
 };
 
+function TemplateTools({renderEditor}:{renderEditor:(id:string,done:()=>void,plan:{id:string;userId:string})=>ReactNode}) {
+  const [data,setData]=useState<import("./routing-types").Workspace>();
+  const [selected,setSelected]=useState<string>();
+  const [editing,setEditing]=useState<string>();
+  const load=()=>request<import("./routing-types").Workspace>("/routing")
+    .then(setData).catch(e=>message.error(e.message));
+  const plan=data?.plans.find(p=>p.id===selected);
+  const links=data?.devices.filter(d=>d.planId===selected)??[];
+  return <Collapse style={{marginBlock:16}} onChange={keys=>{if(keys.length)void load()}}
+    items={[{key:"templates",label:"客户端模板管理（管理员）",children:<Space direction="vertical" style={{width:"100%"}}>
+      <Text type="secondary">仅用于维护原始配置和机场绑定。添加模板会在选定子规则下创建一条停用的链接。</Text>
+      <Space wrap><Select showSearch optionFilterProp="label" style={{width:290}} placeholder="按用户、子规则选择" value={selected} onChange={setSelected}
+        options={data?.plans.map(p=>({label:p.username+" · "+p.name,value:p.id}))}/>
+        <Button disabled={!plan} onClick={()=>setEditing("")}>添加模板</Button></Space>
+      {plan&&<List dataSource={links} renderItem={d=><List.Item actions={[<Button key="edit" onClick={()=>setEditing(d.id)}>编辑模板</Button>]}>
+        {deviceClientLabels[d.client as DeviceClient]} · {d.name}（{d.enabled?"已启用":"已停用"}）</List.Item>}/>}
+      {plan&&editing!==undefined&&renderEditor(editing,()=>{setEditing(undefined);void load()},plan)}
+    </Space>}]}/>;
+}
+
 function DeviceProfileEditor({
   plan,
   open,
@@ -1402,7 +1422,7 @@ function DeviceProfileEditor({
   onSaved: () => void;
 }) {
   const [form] = Form.useForm();
-  const selectedClient = Form.useWatch("client", form);
+
   const [saving, setSaving] = useState(false);
   const editing = Boolean(item);
   useEffect(() => {
@@ -1413,7 +1433,7 @@ function DeviceProfileEditor({
       client: item?.client,
       template: undefined,
       enabled: item?.enabled ?? false,
-      enableVless: item?.enableVless ?? item?.client === "SURGE_MAC",
+
       sourceGroups: item?.sourceGroups || [],
     });
   }, [open, item, form, plan.userId]);
@@ -1422,7 +1442,7 @@ function DeviceProfileEditor({
     const payload: Record<string, unknown> = {};
     payload.name = values.name.trim();
     if (editing) payload.enabled = Boolean(values.enabled);
-    payload.enableVless = Boolean(values.enableVless);
+
     if (values.template?.trim()) payload.template = values.template;
     payload.sourceGroups = (values.sourceGroups || []).map((binding: { airportId: string; group: string }) => ({
       airportId: binding.airportId,
@@ -1491,17 +1511,9 @@ function DeviceProfileEditor({
                   <Select
                     placeholder="选择客户端"
                     options={Object.entries(deviceClientLabels).map(([value, label]) => ({ value, label }))}
-                    onChange={(client: DeviceClient) => form.setFieldValue("enableVless", client === "SURGE_MAC")}
+
                   />
                 </Form.Item>
-              </Col>
-            )}
-            {["SURGE_MAC", "SURGE_IOS"].includes(selectedClient) && (
-              <Col xs={24}>
-                <Form.Item name="enableVless" valuePropName="checked" label="Surge 协议兼容">
-                  <Checkbox>启用 AnyTLS + VLESS（兼容版本）</Checkbox>
-                </Form.Item>
-                <Text type="secondary">Surge Mac 6.12+ 可启用；Surge iOS 6.0+ 请在客户端版本确认后启用。Mac 新设备默认开启，iOS 默认关闭。</Text>
               </Col>
             )}
             {editing && (
@@ -1539,7 +1551,7 @@ function DeviceProfileEditor({
               type="info"
               showIcon
               message="绑定模板中已经存在的专用策略组"
-              description="策略组名称必须与模板完全一致，并且该组只包含所选机场的节点。机场同步后会更新同一绑定。平台统一按 Mihomo（Clash Meta）读取机场；Surge 可按兼容版本启用 AnyTLS + VLESS，转换时会保留各客户端原有规则。留空表示使用静态模板。"
+              description="策略组名称必须与模板完全一致，并且该组只包含所选机场的节点。机场同步后会更新同一绑定。平台统一按 Mihomo（Clash Meta）读取机场；Surge 新版支持 AnyTLS 与兼容的 VLESS，旧版仅转换 AnyTLS，转换时会保留各客户端原有规则。留空表示使用静态模板。"
               style={{ marginBottom: 12 }}
             />
             <Form.List name="sourceGroups">

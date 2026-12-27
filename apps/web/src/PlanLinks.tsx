@@ -17,12 +17,16 @@ import {
 import {
   CopyOutlined,
   EyeOutlined,
+  ImportOutlined,
+  InfoCircleOutlined,
   PlusOutlined,
   ReloadOutlined,
-  SettingOutlined,
   StopOutlined,
 } from "@ant-design/icons";
-import type { DownloadEvent, Link, LinkUsage, Plan, Preview, RequestFn, Workspace } from "./routing-types";
+import type { DownloadEvent, Link, LinkUsage, NetworkSettings, Override, Plan, Preview, RequestFn, Workspace } from "./routing-types";
+import { MigrationAssistant } from "./MigrationAssistant";
+import { NetworkEditor, normalizeDns, normalizeIps } from "./NetworkEditor";
+import { savePlanImport } from "./save-plan-import";
 import "./plan-links.css";
 
 const { Text, Title } = Typography;
@@ -32,15 +36,14 @@ type Props = {
   request: RequestFn;
   isAdmin: boolean;
   onUpdate: (workspace: Workspace) => void;
-  onSettings: (deviceId: string) => void;
 };
 type ClientSpec = { value: string; label: string; short: string; tone: string };
 type UsageDetails = LinkUsage & { events: DownloadEvent[] };
 const clients: ClientSpec[] = [
-  { value: "OPENCLASH", label: "Home OpenClash", short: "OC", tone: "blue" },
+  { value: "OPENCLASH", label: "OpenClash", short: "OC", tone: "blue" },
   { value: "CLASH_VERGE", label: "Clash Verge", short: "CV", tone: "cyan" },
-  { value: "SURGE_MAC", label: "Surge Mac", short: "SM", tone: "purple" },
-  { value: "SURGE_IOS", label: "Surge iOS", short: "SI", tone: "magenta" },
+  { value: "SURGE_MAC", label: "Surge 新版", short: "SN", tone: "purple" },
+  { value: "SURGE_IOS", label: "Surge 旧版", short: "SO", tone: "magenta" },
   { value: "STASH", label: "Stash", short: "ST", tone: "green" },
   { value: "SHADOWROCKET", label: "Shadowrocket", short: "SR", tone: "orange" },
 ];
@@ -85,13 +88,22 @@ const statusMeta = (status: DownloadEvent["status"]) => ({
 const time = (value: string) => new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "medium", hour12: false }).format(new Date(value));
 const bytes = (value: number) => value < 1024 ? `${value} B` : value < 1024 * 1024 ? `${(value / 1024).toFixed(1)} KB` : `${(value / 1024 / 1024).toFixed(1)} MB`;
 
-export function PlanLinks({ workspace, plan, request, isAdmin, onUpdate, onSettings }: Props) {
+const warningKey = (actorId: string, planId: string) => `subscription-migration-warning:${actorId}:${planId}`;
+
+export function PlanLinks({ workspace, plan, request, isAdmin, onUpdate }: Props) {
   const [busy, setBusy] = useState<string>();
   const [preview, setPreview] = useState<{ link: Link; data: Preview }>();
   const [previewLoading, setPreviewLoading] = useState(false);
   const [usage, setUsage] = useState<Record<string, LinkUsage>>({});
   const [usageDetails, setUsageDetails] = useState<{ link: Link; data: UsageDetails }>();
   const [usageLoading, setUsageLoading] = useState<string>();
+  const [migrationClient, setMigrationClient] = useState<string>();
+  const [settingsClient, setSettingsClient] = useState<string>();
+  const [settingsDraft, setSettingsDraft] = useState<NetworkSettings>({});
+  const [warned, setWarned] = useState<Set<string>>(() => {
+    try { return new Set(JSON.parse(localStorage.getItem(warningKey(workspace.actorId, plan.id)) || "[]")); }
+    catch { return new Set(); }
+  });
 
   const ownerLinks = workspace.devices.filter((link) => link.username === plan.username);
   const planLinks = ownerLinks.filter((link) => link.planId === plan.id);
@@ -109,7 +121,22 @@ export function PlanLinks({ workspace, plan, request, isAdmin, onUpdate, onSetti
   const canCreate = (client: string) => client.startsWith("SURGE")
     ? sourceClients.has(client)
     : hasYamlSource;
-  const missingEligible = clients.filter((client) => !linksByClient.has(client.value) && canCreate(client.value));
+  useEffect(() => {
+    try {
+      const last = localStorage.getItem(`${warningKey(workspace.actorId, plan.id)}:last`);
+      if (last && clients.some((client) => client.value === last)) setMigrationClient(last);
+    } catch { /* Private browsing can disable storage. */ }
+  }, [plan.id, workspace.actorId]);
+
+  const rememberMigration = (client: string) => {
+    const next = new Set(warned).add(client);
+    setWarned(next);
+    try {
+      localStorage.setItem(warningKey(workspace.actorId, plan.id), JSON.stringify([...next]));
+      localStorage.setItem(`${warningKey(workspace.actorId, plan.id)}:last`, client);
+    } catch { /* The UI continues without persistence. */ }
+    setMigrationClient(client);
+  };
 
   const loadUsage = async (link: Link, open = false) => {
     setUsageLoading(link.id);
@@ -177,28 +204,33 @@ export function PlanLinks({ workspace, plan, request, isAdmin, onUpdate, onSetti
       setPreviewLoading(false);
     }
   };
-  const generate = async (values: string[]) => {
-    const allowed = new Set(missingEligible.map((client) => client.value));
-    const selected = [...new Set(values)].filter((client) => allowed.has(client));
-    if (!selected.length) return message.info("没有缺少且可生成的客户端链接");
+  const generate = async (client: string) => {
+    if (linksByClient.has(client)) return;
+    if (!canCreate(client)) return void message.error("当前用户没有可用于转换的兼容模板");
     const next = await mutate(`/routing/plans/${plan.id}/generate`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ revision: workspace.revision, clients: selected }),
-    }, "generate");
-    if (next) {
-      message.success(`已生成 ${selected.length} 条订阅链接`);
-    }
+      body: JSON.stringify({ revision: workspace.revision, clients: [client] }),
+    }, `generate-${client}`);
+    if (!next) return;
+    message.success("订阅链接已生成");
+    setMigrationClient(undefined);
+  };
+  const saveImport = async (rules: Override[], settings?: NetworkSettings) => {
+    const client = migrationClient || settingsClient;
+    if (!client) return;
+    const next = await savePlanImport(request, workspace, plan, rules, client, settings);
+    onUpdate(next);
+  };
+  const openSettings = (client: string, link?: Link) => {
+    setSettingsClient(client);
+    setSettingsDraft(link?.network || plan.network?.[client] || {});
   };
 
   return (
     <section className="plan-links">
       <div className="plan-links-head">
-        <div><Title level={4}>订阅链接</Title><Text type="secondary">每个客户端使用独立链接。保存规则后，客户端下次更新订阅时会获取最新配置。</Text></div>
-        <Space wrap>
-          {isAdmin && <Button icon={<SettingOutlined />} onClick={() => onSettings("")}>添加模板</Button>}
-          <Button type="primary" icon={<PlusOutlined />} loading={busy === "generate"} disabled={!missingEligible.length} onClick={() => void generate(missingEligible.map((client) => client.value))}>一键生成全部缺少的链接（{missingEligible.length}）</Button>
-        </Space>
+        <div><Title level={4}>订阅链接</Title><Text type="secondary">按需生成独立链接。首次切换前，可用迁移助手分离本地 App 规则并导入已有域名规则。</Text></div>
       </div>
       <div className="plan-links-grid">
         {clients.map((client) => {
@@ -216,21 +248,54 @@ export function PlanLinks({ workspace, plan, request, isAdmin, onUpdate, onSetti
               <div className="plan-link-url"><code>{mask(link.url)}</code><Button type="text" size="small" icon={<CopyOutlined />} aria-label="复制链接" onClick={() => void copy(link.url)} /></div>
               {compatibility && <Tooltip title={<div><div>输出 {compatibility.output} 个节点</div>{compatibility.skipped.map((item) => <div key={item.protocol}>未转换 {item.protocol.toUpperCase()}：{item.count}</div>)}{compatibility.warnings.map((warning, index) => <div key={index}>{warning}</div>)}</div>}><Tag color={skipped ? "orange" : "green"}>输出 {compatibility.output}{skipped ? ` · 未转换 ${skipped}` : " · 全部兼容"}</Tag></Tooltip>}
               <UsageSummary usage={linkUsage} loading={usageLoading === link.id} onOpen={() => void loadUsage(link, true)} />
+              <MigrationNotice visible={warned.has(client.value)} onOpen={() => rememberMigration(client.value)} />
               <div className="plan-link-actions">
-                {isAdmin ? <Button size="small" icon={<SettingOutlined />} onClick={() => onSettings(link.id)}>模板设置</Button> : <Button size="small" icon={<EyeOutlined />} loading={previewLoading} onClick={() => void loadPreview(link)}>兼容性 / 预览</Button>}
+                <Button size="small" icon={<ImportOutlined />} onClick={() => rememberMigration(client.value)}>首次迁移助手</Button>
+                <Button size="small" icon={<InfoCircleOutlined />} onClick={() => openSettings(client.value, link)}>{client.value === "SHADOWROCKET" ? "内网 IP" : ["SURGE_MAC","SURGE_IOS","STASH"].includes(client.value) ? "客户端设置" : "同步说明"}</Button>
+                <Button size="small" icon={<EyeOutlined />} loading={previewLoading} onClick={() => void loadPreview(link)}>兼容性 / 预览</Button>
                 <Button size="small" icon={<ReloadOutlined />} loading={busy === `rotate-${link.id}`} onClick={() => rotate(link)}>换链接</Button>
                 {isAdmin && <Button size="small" danger={link.enabled} icon={link.enabled ? <StopOutlined /> : undefined} loading={busy === `toggle-${link.id}`} onClick={() => toggle(link)}>{link.enabled ? "停用" : "启用"}</Button>}
               </div>
-            </> : <div className="plan-link-missing"><Text type="secondary">{eligible ? "尚未为此方案生成链接" : "当前用户没有可用于转换的模板"}</Text><Button type="primary" ghost loading={busy === "generate"} disabled={!eligible} onClick={() => void generate([client.value])}>生成此客户端</Button></div>}
+            </> : <>
+              <div className="plan-link-missing"><Text type="secondary">{eligible ? "尚未生成链接。迁移助手可以先提取原配置中的个性化设置。" : "当前用户没有可用于转换的兼容模板"}</Text><Button type="primary" ghost icon={<PlusOutlined />} loading={busy === `generate-${client.value}`} disabled={!eligible} onClick={() => rememberMigration(client.value)}>生成订阅链接</Button></div>
+              <div className="plan-link-actions">
+                <Button size="small" icon={<ImportOutlined />} onClick={() => rememberMigration(client.value)}>首次迁移助手</Button>
+                <Button size="small" icon={<InfoCircleOutlined />} onClick={() => openSettings(client.value)}>{client.value === "SHADOWROCKET" ? "内网 IP" : ["SURGE_MAC","SURGE_IOS","STASH"].includes(client.value) ? "客户端设置" : "同步说明"}</Button>
+              </div>
+              <MigrationNotice visible={warned.has(client.value)} onOpen={() => rememberMigration(client.value)} />
+            </>}
           </article>;
         })}
         {extraLinks.map((link) => <article className={`plan-link-card is-extra ${link.enabled ? "is-enabled" : ""}`} key={link.id}>
           <div className="plan-link-top"><div className="plan-link-logo tone-cyan">+1</div><div className="plan-link-name"><Space wrap><Text strong>{link.name}</Text><Tag>{clients.find((client) => client.value === link.client)?.label || link.client}</Tag><Badge status={link.enabled ? "success" : "default"} text={link.enabled ? "已启用" : "已停用"} /></Space><Text type="secondary">同客户端的额外订阅链接</Text></div></div>
           <div className="plan-link-url"><code>{mask(link.url)}</code><Button type="text" size="small" icon={<CopyOutlined />} aria-label="复制链接" onClick={() => void copy(link.url)} /></div>
           <UsageSummary usage={usage[link.id] || link.usage} loading={usageLoading === link.id} onOpen={() => void loadUsage(link, true)} />
-          <div className="plan-link-actions">{isAdmin ? <Button size="small" icon={<SettingOutlined />} onClick={() => onSettings(link.id)}>模板设置</Button> : <Button size="small" icon={<EyeOutlined />} onClick={() => void loadPreview(link)}>兼容性 / 预览</Button>}<Button size="small" icon={<ReloadOutlined />} onClick={() => rotate(link)}>换链接</Button>{isAdmin && <Button size="small" danger={link.enabled} onClick={() => toggle(link)}>{link.enabled ? "停用" : "启用"}</Button>}</div>
+          <div className="plan-link-actions"><Button size="small" icon={<ImportOutlined />} onClick={() => rememberMigration(link.client)}>首次迁移助手</Button><Button size="small" icon={<EyeOutlined />} onClick={() => void loadPreview(link)}>兼容性 / 预览</Button><Button size="small" icon={<ReloadOutlined />} onClick={() => rotate(link)}>换链接</Button>{isAdmin && <Button size="small" danger={link.enabled} onClick={() => toggle(link)}>{link.enabled ? "停用" : "启用"}</Button>}</div>
         </article>)}
       </div>
+      {migrationClient && <MigrationAssistant
+        workspace={workspace}
+        plan={plan}
+        client={migrationClient}
+        link={linksByClient.get(migrationClient)}
+        close={() => setMigrationClient(undefined)}
+        generate={() => generate(migrationClient)}
+        save={saveImport}
+      />}
+      <Modal open={Boolean(settingsClient)} title={settingsClient ? `${clients.find((client) => client.value === settingsClient)?.label || settingsClient} · 客户端设置` : "客户端设置"} okText="保存设置" onCancel={() => setSettingsClient(undefined)} onOk={async () => {
+        try {
+          const normalized = {
+            ...settingsDraft,
+            ...(settingsClient === "SHADOWROCKET" ? { ips: normalizeIps((settingsDraft.ips || []).join("\n")) } : {}),
+            dns: normalizeDns(settingsDraft.dns),
+          };
+          await saveImport(plan.rules, normalized);
+          message.success("客户端设置已保存");
+          setSettingsClient(undefined);
+        } catch (error) { message.error((error as Error).message); }
+      }}>
+        {settingsClient && <NetworkEditor client={settingsClient} value={settingsDraft} onChange={setSettingsDraft} />}
+      </Modal>
       <Modal open={Boolean(preview)} title={preview ? `${preview.link.name} · 最终预览` : "最终预览"} footer={null} onCancel={() => setPreview(undefined)} width={760}>
         {preview ? <><Descriptions size="small" column={2} bordered items={[{ key: "client", label: "客户端", children: clients.find((client) => client.value === preview.link.client)?.label || preview.link.client }, { key: "fallback", label: "最终兜底", children: preview.data.fallback }, { key: "nodes", label: "可见节点", children: `${preview.link.compatibility?.output ?? preview.link.nodes.length} 个` }, { key: "rules", label: "生效规则", children: `${preview.data.rows.filter((row) => !row.shadowed).length} 条` }]} /><div className="plan-link-preview"><ListPreview preview={preview.data} /></div></> : <Spin />}
       </Modal>
@@ -243,6 +308,15 @@ export function PlanLinks({ workspace, plan, request, isAdmin, onUpdate, onSetti
       </Modal>
     </section>
   );
+}
+
+function MigrationNotice({ visible, onOpen }: { visible: boolean; onOpen: () => void }) {
+  if (!visible) return null;
+  return <div className="plan-migration-notice">
+    <InfoCircleOutlined />
+    <span>更新订阅可能覆盖原配置里的 App 分流、DNS 和其他个人设置。</span>
+    <Button type="link" size="small" onClick={onOpen}>重新打开迁移助手</Button>
+  </div>;
 }
 
 function UsageSummary({ usage, loading, onOpen }: { usage?: LinkUsage; loading: boolean; onOpen: () => void }) {

@@ -75,6 +75,7 @@ const matchOptions = [
 
 const actionOptions = [
   ["policy", "使用已有策略"],
+  ["fixed-node", "指定节点"],
   ["select", "手动选择"],
   ["url-test", "自动测速"],
   ["fallback", "故障转移"],
@@ -82,6 +83,16 @@ const actionOptions = [
   ["DIRECT", "直接连接"],
   ["REJECT", "拦截请求"],
 ] as const;
+
+type ActionMode = Action["type"] | "fixed-node";
+
+const fixedNodeAction = (action: Action, availableNodes: string[]) =>
+  action.type === "select" &&
+  action.members?.length === 1 &&
+  availableNodes.includes(action.members[0]) &&
+  !action.airports?.length &&
+  !action.regions?.length &&
+  !(action as ExtendedAction).excludedMembers?.length;
 
 const normalize = (value: string) => value.trim().toLowerCase().replace(/\.$/, "");
 
@@ -151,6 +162,7 @@ export function RuleEditor({
   const [excluded, setExcluded] = useState<string[]>([]);
   const [references, setReferences] = useState<Reference[]>([]);
   const [action, setAction] = useState<Action>(defaultAction());
+  const [actionMode, setActionMode] = useState<ActionMode>("policy");
   const [actionOverridden, setActionOverridden] = useState(false);
   const [sourceFlows, setSourceFlows] = useState<Record<string, Flow[]>>({});
   const [loadingSources, setLoadingSources] = useState<string[]>([]);
@@ -177,7 +189,10 @@ export function RuleEditor({
     setLocalFlows(value.flows ? [...value.flows] : []);
     setExcluded(value.excluded ? [...value.excluded] : []);
     setReferences(value.refs ? value.refs.map((item) => ({ ...item, excluded: [...item.excluded] })) : []);
-    setAction(value.action ? { ...value.action } : base?.action ? { ...base.action } : defaultAction());
+    const nextAction = value.action ? { ...value.action } : base?.action ? { ...base.action } : defaultAction();
+    const availableNodes = commonValues(devices, "nodes");
+    setAction(nextAction);
+    setActionMode(fixedNodeAction(nextAction, availableNodes) ? "fixed-node" : nextAction.type);
     setActionOverridden(Boolean(value.action) || !base);
     setSourceFlows({});
     setLoadingSources([]);
@@ -185,7 +200,7 @@ export function RuleEditor({
     setDomainPage(1);
     setNodeSearch("");
     setAddOpen(false);
-  }, [base, open, value]);
+  }, [base, devices, open, value]);
 
   useEffect(()=>{
     if(!open||readOnly||!initialized.current)return;
@@ -196,7 +211,7 @@ export function RuleEditor({
   },[name,enabled,localFlows,excluded,references,action,value,base,open,readOnly,onDirty]);
   const inheritedFlows = base?.flows || [];
   const inheritedReferences = base?.refs || [];
-  const effectiveInherited = inheritedFlows.filter((flow) => !excluded.includes(exclusionValue(flow)));
+  const effectiveInherited = inheritedFlows.filter((flow) => !excluded.includes(exclusionValue(flow)) && !excluded.includes(flow.match+"|"+exclusionValue(flow)));
   const duplicateConflicts = useMemo(() => {
     const own = new Map<string, number>();
     for (const flow of localFlows) own.set(normalize(flow.domain), (own.get(normalize(flow.domain)) || 0) + 1);
@@ -343,6 +358,7 @@ export function RuleEditor({
   const selectedCount=nodeInfo.filter(n=>(selectedNodeMembers.includes(n.name)||matchesDynamicFilter(n))&&!excludedMembers.includes(n.name)).length;
   const useMembers=(type:Action["type"],copy:boolean)=>{
     setActionOverridden(true);
+    setActionMode(type);
     setAction({type,members:copy?transferable:[],interval:600,tolerance:100});
     setViewMode(copy?"manual":"dynamic");
   };
@@ -388,12 +404,19 @@ export function RuleEditor({
         <div className="combined-rule-top-field">
           <Text type="secondary">代理方式</Text>
           <Select
-            value={action.type}
+            value={actionMode}
             options={actionOptions.map(([option, label]) => ({ value: option, label, disabled: option === "load-balance" && devices.some((device) => device.client.startsWith("SURGE")) }))}
-            onChange={(type: Action["type"]) => {
+            onChange={(type: ActionMode) => {
               setActionOverridden(true);
               const inheritedMembers = action.type === "policy" && action.policy ? groupInfo[action.policy]?.members || [] : action.members || [];
-              setAction(type === "policy" ? { type, policy: policies[0] } : type === "DIRECT" || type === "REJECT" ? { type } : { type, interval:action.interval||600, tolerance:action.tolerance??100, members: inheritedMembers.filter(n=>nodes.includes(n)||policies.includes(n)) });
+              setActionMode(type);
+              setNodeSearch("");
+              if (type === "fixed-node") {
+                const selected = inheritedMembers.find((member) => nodes.includes(member)) || nodes[0];
+                setAction({ type: "select", members: selected ? [selected] : [] });
+              } else {
+                setAction(type === "policy" ? { type, policy: policies[0] } : type === "DIRECT" || type === "REJECT" ? { type } : { type, interval:action.interval||600, tolerance:action.tolerance??100, members: inheritedMembers.filter(n=>nodes.includes(n)||policies.includes(n)) });
+              }
             }}
           />
         </div>
@@ -409,7 +432,7 @@ export function RuleEditor({
           <Text type="secondary">状态</Text>
           <div className="combined-rule-switch"><Switch checked={enabled} onChange={setEnabled} /> {enabled ? "启用" : "停用"}</div>
         </div>
-        {base && actionOverridden && <Button className="combined-rule-restore-action" type="link" icon={<ReloadOutlined />} onClick={() => { setAction({ ...(inheritedAction || defaultAction()) }); setActionOverridden(false); }}>代理方式恢复继承</Button>}
+        {base && actionOverridden && <Button className="combined-rule-restore-action" type="link" icon={<ReloadOutlined />} onClick={() => { const restored = { ...(inheritedAction || defaultAction()) }; setAction(restored); setActionMode(fixedNodeAction(restored, nodes) ? "fixed-node" : restored.type); setActionOverridden(false); }}>代理方式恢复继承</Button>}
       </div>
 
       {duplicateConflicts.length > 0 && (
@@ -446,13 +469,14 @@ export function RuleEditor({
               <Text strong>从基础规则继承 <Tag>{inheritedFiltered.length}</Tag></Text>
               {inheritedPage.map((flow) => {
                 const key = exclusionValue(flow);
-                const removed = excluded.includes(key);
+                const typed = flow.match+"|"+key;
+                const removed = excluded.includes(key)||excluded.includes(typed);
                 return (
                   <div className={`combined-rule-inherited-item ${removed ? "is-excluded" : ""}`} key={`${flow.match}:${key}`}>
                     <div><Tag>{flow.match}</Tag><Text delete={removed}>{flow.domain}</Text></div>
                     <Checkbox
                       checked={!removed}
-                      onChange={(event) => setExcluded((items) => event.target.checked ? items.filter((item) => item !== key) : [...items, key])}
+                      onChange={(event) => setExcluded((items) => event.target.checked ? items.filter((item) => item !== key && item !== typed) : [...items, typed])}
                     >
                       {removed ? "已排除" : "继承"}
                     </Checkbox>
@@ -540,7 +564,32 @@ export function RuleEditor({
           ) : (
             <>
               <div className="combined-rule-route-fields">
-                {action.type === "policy" ? (
+                {actionMode === "fixed-node" ? (
+                  <div>
+                    <Text strong>固定节点 <Tag>{nodes.length}</Tag></Text>
+                    <Select
+                      showSearch
+                      optionFilterProp="label"
+                      value={selectedNodeMembers[0]}
+                      placeholder="搜索并选择一个节点"
+                      options={nodeInfo.map((node) => ({
+                        value: node.name,
+                        label: [node.name, node.protocol, node.airport, node.region].filter(Boolean).join(" · "),
+                      }))}
+                      onChange={(member) => {
+                        setActionOverridden(true);
+                        setAction({ type: "select", members: [member] });
+                      }}
+                    />
+                    <Alert
+                      showIcon
+                      type="warning"
+                      message="固定节点不会自动切换"
+                      description="节点下线、改名或某个客户端不兼容时，需要重新选择。这里只显示当前方案所有订阅链接都认识的节点。"
+                      style={{ marginTop: 12 }}
+                    />
+                  </div>
+                ) : action.type === "policy" ? (
                   <div>
                     <Text strong>已有策略组 <Tag>{policies.length}</Tag></Text>
                     <Select

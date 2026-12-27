@@ -97,6 +97,7 @@ enum DeviceClient {
 }
 
 model RoutingPlan {
+  network Json @default("{}")
   baseId String?
   base RoutingPlan? @relation("RoutingBase", fields:[baseId], references:[id], onDelete:Restrict, onUpdate:Cascade)
   children RoutingPlan[] @relation("RoutingBase")

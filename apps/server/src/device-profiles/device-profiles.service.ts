@@ -82,6 +82,8 @@ export class DeviceProfilesService {
     if (dto.planId && !await this.prisma.routingPlan.findFirst({ where: { id: dto.planId, userId: dto.userId } }))
       throw new BadRequestException("请选择所属用户的子规则");
     validateDeviceTemplate(dto.client, dto.template);
+    if(dto.client===DeviceClient.SURGE_IOS && /^\s*[^#;=\r\n]+?=\s*vless\s*,/im.test(dto.template))
+      throw new BadRequestException("Surge 旧版模板不能包含 VLESS 节点");
     const rules = normalizeDeviceRules(dto.rules ?? []);
     if (rules.length) throw new BadRequestException("请在规则管理中添加规则");
     const sourceGroups = await validateSources(this.prisma, dto.client, dto.template, dto.sourceGroups ?? []);
@@ -99,7 +101,7 @@ export class DeviceProfilesService {
             templateCiphertext: this.crypto.encrypt(dto.template),
             token,
             enabled: false,
-            enableVless: dto.enableVless ?? dto.client === DeviceClient.SURGE_MAC,
+            enableVless: dto.client === DeviceClient.SURGE_MAC,
             sourceGroups,
             rules,
           },
@@ -137,14 +139,14 @@ export class DeviceProfilesService {
     const sourceGroups = dto.sourceGroups !== undefined || template !== undefined
       ? await validateSources(this.prisma, current.client, template ?? this.crypto.decrypt(current.templateCiphertext), dto.sourceGroups ?? current.sourceGroups ?? [])
       : undefined;
-    if(current.client.startsWith("SURGE") && typeof dto.enableVless==="boolean" && dto.enableVless!==current.enableVless) {
-      template=await this.sync.updateCompatibility(current.client,sourceGroups ?? current.sourceGroups,template ?? this.crypto.decrypt(current.templateCiphertext),dto.enableVless);
-    }
+    if(current.client===DeviceClient.SURGE_IOS && template && /^\s*[^#;=\r\n]+?=\s*vless\s*,/im.test(template))
+      throw new BadRequestException("Surge 旧版模板不能包含 VLESS 节点");
+    if(dto.enableVless!==undefined && dto.enableVless!==current.enableVless)
+      throw new BadRequestException("协议兼容性由所选版本决定，请刷新页面");
     if(template!==undefined) await this.routing.download(current,template);
     const row = await this.prisma.deviceProfile.update({
       where: { id },
       data: {
-        ...(dto.enableVless !== undefined ? {enableVless:dto.enableVless} : {}),
         ...(sourceGroups !== undefined ? { sourceGroups } : {}),
         ...(dto.name !== undefined ? { name: dto.name.trim() } : {}),
         ...(dto.enabled !== undefined ? { enabled: dto.enabled } : {}),
@@ -200,13 +202,16 @@ export class DeviceProfilesService {
     const status = !httpStatus ? "INTERRUPTED" : httpStatus === 304 ? "NOT_MODIFIED"
       : file && httpStatus === 200 ? "SENT" : "FAILED";
     const stats = file && (status === "SENT" || status === "NOT_MODIFIED") ? fileStats(file.client, file.content) : {};
-    await this.prisma.$transaction(async tx => {
-      const device = await tx.deviceProfile.findUnique({ where: { token }, select: { id: true } });
-      if (device) await tx.deviceDownload.create({ data: {
-        deviceId: device.id, status, httpStatus, agent: downloadAgent(agent),
+    // Resolve the current token and append in a single write, avoiding SQLite lock upgrades.
+    try {
+      await this.prisma.deviceDownload.create({ data: {
+        device: { connect: { token } }, status, httpStatus, agent: downloadAgent(agent),
         bytes: status === "SENT" && file ? Buffer.byteLength(file.content) : 0, ...stats,
       } });
-    });
+    } catch (error) {
+      // Invalid or already rotated links have no current device.
+      if ((error as {code?:string}).code !== "P2025") throw error;
+    }
   }
 
   async publicFile(token: string) {

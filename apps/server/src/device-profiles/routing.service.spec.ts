@@ -101,3 +101,11 @@ it("leaves an existing client in place and rejects moving another link",async()=
  expect(result.devices.map(d=>d.planId)).toEqual(["child","elsewhere"]);
  await expect(service.generate(user,"child",{revision,deviceIds:["another"]})).rejects.toThrow(ForbiddenException);
 });
+
+it("limits generation to one client and rejects invalid settings before saving",async()=>{
+ const {db,service}=fixture();
+ const {revision}=await service.workspace(user);
+ await expect(service.generate(user,"child",{revision,clients:["SURGE_MAC","SURGE_IOS"]})).rejects.toThrow("一个客户端");
+ await expect(service.save(user,"child",{revision,rules:[],clientSettings:{client:"OPENCLASH",settings:{dns:"system"}}})).rejects.toThrow();
+ expect(db.routingPlan.updateMany).not.toHaveBeenCalled();
+});
