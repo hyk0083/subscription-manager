@@ -140,7 +140,8 @@ export class DeviceCatalogService {
     return Promise.all(rows.map(async row => {
       const metadata = this.metadata(row);
       const output = await this.routing.current(row);
-      const insertedRuleCount = output.rows.length;
+      const originalCount=output.baseline?.reduce((sum,rule)=>sum+rule.flows.length,0)??0;
+      const insertedRuleCount=output.rows.length-originalCount;
       return {
         id: row.id,
         name: row.name,

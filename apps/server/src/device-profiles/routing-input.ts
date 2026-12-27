@@ -27,7 +27,7 @@ function action(input: any): Action {
   const interval=Number(input.interval ?? 600), tolerance=Number(input.tolerance ?? 100);
   if (!Number.isInteger(interval) || interval < 1 || interval > 86400 || !Number.isInteger(tolerance) || tolerance < 0 || tolerance > 60000)
     reject('测速间隔或容差超出范围');
-  return {type,members,airports,regions,interval,tolerance};
+  return {type,members,airports,regions,interval,tolerance,excludedMembers:labels(input.excludedMembers,2000)};
 }
 
 export async function parseEdits(db: PrismaService, raw: unknown, previous: Override[], inherited: Override[]) {

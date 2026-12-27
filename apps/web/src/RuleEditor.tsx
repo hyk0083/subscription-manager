@@ -1,14 +1,15 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Alert,
   Button,
   Checkbox,
   Col,
   Divider,
-  Drawer,
   Empty,
   Input,
   InputNumber,
+  Modal,
+  Pagination,
   Radio,
   Row,
   Select,
@@ -23,6 +24,7 @@ import {
   LinkOutlined,
   PlusOutlined,
   ReloadOutlined,
+  SearchOutlined,
 } from "@ant-design/icons";
 import type {
   Action,
@@ -49,7 +51,18 @@ type RuleEditorProps = {
   onClose: () => void;
   onSave: (rule: Override) => void;
   isMaster?: boolean;
+  readOnly?: boolean;
+  busy?: boolean;
+  onRestore?: () => void;
+  onDirty?: (dirty:boolean)=>void;
 };
+
+type NodeInfo = { name: string; region: string; airport: string; protocol: string };
+type EnrichedLink = Link & {
+  nodeInfo?: NodeInfo[];
+  groupInfo?: Record<string, { type: string; members: string[]; interval?: number; tolerance?: number }>;
+};
+type ExtendedAction = Action & { excludedMembers?: string[] };
 
 const matchOptions = [
   ["DOMAIN", "精确域名"],
@@ -94,6 +107,16 @@ const commonValues = (devices: Link[], field: "policies" | "nodes") => {
   );
 };
 
+const lowerBound = (values: string[], target: string) => {
+  let low = 0, high = values.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (values[middle] < target) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+};
+
 const isDomainFlow = (flow: Flow) => ["DOMAIN", "DOMAIN-SUFFIX"].includes(flow.match);
 const overlaps = (left: Flow, right: Flow) => {
   if (!isDomainFlow(left) || !isDomainFlow(right)) return false;
@@ -117,6 +140,10 @@ export function RuleEditor({
   onClose,
   onSave,
   isMaster = false,
+  readOnly = false,
+  busy = false,
+  onRestore,
+  onDirty,
 }: RuleEditorProps) {
   const [name, setName] = useState("");
   const [enabled, setEnabled] = useState(true);
@@ -128,9 +155,23 @@ export function RuleEditor({
   const [sourceFlows, setSourceFlows] = useState<Record<string, Flow[]>>({});
   const [loadingSources, setLoadingSources] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
+  const [domainSearch, setDomainSearch] = useState("");
+  const [localPage,setLocalPage]=useState(1);
+  const [domainPage, setDomainPage] = useState(1);
+  const [nodeSearch, setNodeSearch] = useState("");
+  const [addOpen, setAddOpen] = useState(false);
+  const [addDomain, setAddDomain] = useState("");
+  const [addMatch, setAddMatch] = useState<Flow["match"]>("DOMAIN-SUFFIX");
+  const initialized = useRef<string | undefined>(undefined);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      initialized.current = undefined;
+      return;
+    }
+    const identity = `${value.id}:${base?.id || "master"}`;
+    if (initialized.current === identity) return;
+    initialized.current = identity;
     setName(value.name ?? base?.name ?? "");
     setEnabled(value.enabled ?? base?.enabled ?? true);
     setLocalFlows(value.flows ? [...value.flows] : []);
@@ -140,8 +181,19 @@ export function RuleEditor({
     setActionOverridden(Boolean(value.action) || !base);
     setSourceFlows({});
     setLoadingSources([]);
+    setDomainSearch("");
+    setDomainPage(1);
+    setNodeSearch("");
+    setAddOpen(false);
   }, [base, open, value]);
 
+  useEffect(()=>{
+    if(!open||readOnly||!initialized.current)return;
+    const different=name!==(value.name??base?.name??"") || enabled!==(value.enabled??base?.enabled??true) ||
+      JSON.stringify(localFlows)!==JSON.stringify(value.flows||[]) || JSON.stringify(excluded)!==JSON.stringify(value.excluded||[]) ||
+      JSON.stringify(references)!==JSON.stringify(value.refs||[]) || !sameAction(action,value.action??base?.action??defaultAction());
+    onDirty?.(different)
+  },[name,enabled,localFlows,excluded,references,action,value,base,open,readOnly,onDirty]);
   const inheritedFlows = base?.flows || [];
   const inheritedReferences = base?.refs || [];
   const effectiveInherited = inheritedFlows.filter((flow) => !excluded.includes(exclusionValue(flow)));
@@ -164,15 +216,81 @@ export function RuleEditor({
   }, [localFlows, peers]);
 
   const overlapWarnings = useMemo(() => {
-    const pool = peers.flatMap((peer) => (peer.flows || []).map((flow) => ({ flow, name: peer.name })));
-    return localFlows.flatMap((flow) => pool
-      .filter((item) => overlaps(flow, item.flow))
-      .map((item) => `${flow.domain} 与「${item.name || "未命名规则"}」中的 ${item.flow.domain} 存在包含关系，更精确的规则会优先。`));
+    const peerDomains = new Map<string, string>();
+    for (const peer of peers) for (const flow of peer.flows || []) {
+      if (isDomainFlow(flow)) peerDomains.set(normalize(flow.domain), peer.name || "未命名规则");
+    }
+    const sorted = [...peerDomains.keys()].sort();
+    const warnings: string[] = [];
+    for (const flow of localFlows) {
+      if (!isDomainFlow(flow) || warnings.length >= 4) continue;
+      const domain = normalize(flow.domain);
+      const labels = domain.split(".");
+      const parent = labels.slice(1).map((_, index) => labels.slice(index + 1).join("."))
+        .find((candidate) => peerDomains.has(candidate));
+      const childAt = lowerBound(sorted, `${domain}.`);
+      const child = sorted[childAt]?.startsWith(`${domain}.`) ? sorted[childAt] : undefined;
+      const related = parent || child;
+      if (related) warnings.push(`${domain} 与「${peerDomains.get(related)}」中的 ${related} 存在包含关系，更精确的规则会优先。`);
+    }
+    return warnings;
   }, [localFlows, peers]);
 
   const policies = useMemo(() => commonValues(devices, "policies"), [devices]);
   const nodes = useMemo(() => commonValues(devices, "nodes"), [devices]);
   const actionMembers = useMemo(() => [...new Set([...policies, ...nodes])], [nodes, policies]);
+  const enrichedDevices = devices as EnrichedLink[];
+  const nodeInfo = useMemo(() => {
+    const metadata = new Map<string, NodeInfo>();
+    for (const device of enrichedDevices) for (const item of device.nodeInfo || []) {
+      if (!metadata.has(item.name)) metadata.set(item.name, item);
+    }
+    return nodes.map((node) => metadata.get(node) || { name: node, region: "未分类", airport: "未分类", protocol: "" });
+  }, [nodes, enrichedDevices]);
+  const groupInfo = useMemo(() => {
+    const first = enrichedDevices[0]?.groupInfo || {};
+    return Object.fromEntries(policies.flatMap((policy) => first[policy] ? [[policy, first[policy]]] : []));
+  }, [enrichedDevices, policies]);
+  const filteredNodes = useMemo(() => {
+    const query = nodeSearch.trim().toLowerCase();
+    return nodeInfo.filter((node) => !query || `${node.name} ${node.region} ${node.airport} ${node.protocol}`.toLowerCase().includes(query));
+  }, [nodeInfo, nodeSearch]);
+  const regionCounts = useMemo(() => new Map(workspace.regions.map((region) => [region, nodeInfo.filter((node) => node.region === region).length])), [nodeInfo, workspace.regions]);
+  const airportCounts = useMemo(() => new Map(workspace.airports.map((airport) => [airport, nodeInfo.filter((node) => node.airport === airport).length])), [nodeInfo, workspace.airports]);
+  const inheritedFiltered = useMemo(() => {
+    const query = domainSearch.trim().toLowerCase();
+    return inheritedFlows.filter((flow) => !query || `${flow.match} ${flow.domain}`.toLowerCase().includes(query));
+  }, [domainSearch, inheritedFlows]);
+  const inheritedPage = inheritedFiltered.slice((domainPage - 1) * 8, domainPage * 8);
+  const localFiltered=localFlows.map((flow,index)=>({flow,index})).filter(({flow})=>!domainSearch.trim()||`${flow.match} ${flow.domain}`.toLowerCase().includes(domainSearch.toLowerCase()));
+  const localCurrent=Math.min(localPage,Math.max(1,Math.ceil(localFiltered.length/10)));
+  const extendedAction = action as ExtendedAction;
+  const excludedMembers = extendedAction.excludedMembers || [];
+  const selectedPolicyMembers = (action.members || []).filter((member) => policies.includes(member));
+  const selectedNodeMembers = (action.members || []).filter((member) => nodes.includes(member));
+  const matchesDynamicFilter = (node: NodeInfo) => {
+    const hasFilter = Boolean(action.regions?.length || action.airports?.length);
+    if (!hasFilter) return false;
+    const regionMatches = !action.regions?.length || action.regions.includes(node.region);
+    const airportMatches = !action.airports?.length || action.airports.includes(node.airport);
+    return regionMatches && airportMatches;
+  };
+  const toggleNode = (node: NodeInfo, checked: boolean) => {
+    const dynamic = matchesDynamicFilter(node);
+    if (dynamic) {
+      const nextExcluded = checked
+        ? excludedMembers.filter((name) => name !== node.name)
+        : [...new Set([...excludedMembers, node.name])];
+      setActionOverridden(true);
+      setAction({ ...action, excludedMembers: nextExcluded } as ExtendedAction);
+      return;
+    }
+    const nextNodes = checked
+      ? [...new Set([...selectedNodeMembers, node.name])]
+      : selectedNodeMembers.filter((name) => name !== node.name);
+    setActionOverridden(true);
+    setAction({ ...action, members: [...selectedPolicyMembers, ...nextNodes] });
+  };
 
   const loadSource = async (sourceId: string) => {
     if (!sourceId || sourceFlows[sourceId] || loadingSources.includes(sourceId)) return;
@@ -219,52 +337,81 @@ export function RuleEditor({
   };
 
   const inheritedAction = base?.action;
+  const selectedGroup=action.type==="policy"&&action.policy?groupInfo[action.policy]:undefined;
+  const transferable=selectedGroup?.members.filter(n=>nodes.includes(n)||policies.includes(n))||[];
+  const [viewMode,setViewMode]=useState<"dynamic"|"manual">("dynamic");
+  const selectedCount=nodeInfo.filter(n=>(selectedNodeMembers.includes(n.name)||matchesDynamicFilter(n))&&!excludedMembers.includes(n.name)).length;
+  const useMembers=(type:Action["type"],copy:boolean)=>{
+    setActionOverridden(true);
+    setAction({type,members:copy?transferable:[],interval:600,tolerance:100});
+    setViewMode(copy?"manual":"dynamic");
+  };
   const sourceName = (sourceId: string) => workspace.sources.find((item) => item.id === sourceId)?.name || "外部规则";
   const sourceExclusionOptions = (reference: Reference) => (sourceFlows[reference.sourceId] || [])
     .map((flow) => ({ label: flowLabel(flow), value: exclusionValue(flow) }));
 
+  const normalizedAddDomain = normalize(addDomain);
+  const sameLayerOwner = peers.find((peer) => peer.enabled !== false && (peer.flows || [])
+    .some((flow) => normalize(flow.domain) === normalizedAddDomain));
+  const alreadyLocal = localFlows.some((flow) => normalize(flow.domain) === normalizedAddDomain);
+  const inheritedOwner = workspace.common.find((rule) => rule.flows.some((flow) => normalize(flow.domain) === normalizedAddDomain));
+  const domainLooksValid = normalizedAddDomain.length > 0 && !/[\s,\0]/.test(normalizedAddDomain) && (addMatch.startsWith("IP-CIDR") ? /^[a-f0-9.:]+\/\d+$/.test(normalizedAddDomain) : !/[/:]/.test(normalizedAddDomain));
+  const addError = !addDomain.trim()
+    ? "请输入域名或匹配内容"
+    : !domainLooksValid
+      ? "请根据所选匹配类型填写域名或网段"
+      : alreadyLocal
+        ? "当前规则已经包含该内容"
+        : sameLayerOwner
+          ? `同级冲突：已存在于「${sameLayerOwner.name || "未命名规则"}」中`
+          : "";
+
+  const addFlow = () => {
+    if (addError) return;
+    setLocalFlows((items) => [{ match: addMatch, domain: normalizedAddDomain },...items]);setLocalPage(1);setDomainSearch("");
+    setAddOpen(false);
+    setAddDomain("");
+    setAddMatch("DOMAIN-SUFFIX");
+    setDomainPage(1);
+  };
+
+  if (!open) return null;
+
   return (
-    <Drawer
-      open={open}
-      width="min(1180px, 96vw)"
-      title={base || value.name ? `编辑规则 · ${value.name || base?.name}` : "新建规则"}
-      onClose={onClose}
-      destroyOnHidden
-      className="combined-rule-drawer"
-      footer={(
-        <div className="combined-rule-footer">
-          <Text type="secondary">应用后请保存方案。客户端下次更新订阅时生效。</Text>
-          <Space>
-            <Button onClick={onClose}>取消</Button>
-            <Button type="primary" loading={saving} onClick={() => void save()}>应用修改</Button>
-          </Space>
-        </div>
-      )}
-    >
+    <div className={`combined-rule-page ${readOnly ? "is-readonly" : ""}`}>
+      <fieldset className="combined-rule-fields" disabled={readOnly || busy}>
       <div className="combined-rule-topbar">
         <div className="combined-rule-title-field">
-          <Text type="secondary">规则名称</Text>
+          <Space><Text type="secondary">节点组名称</Text>{isMaster ? <Tag color="purple">总规则</Tag> : base ? <Tag color="blue">继承总规则</Tag> : <Tag>独立子规则</Tag>}</Space>
           <Input value={name} maxLength={80} placeholder="例如 YouTube" onChange={(event) => setName(event.target.value)} />
+        </div>
+        <div className="combined-rule-top-field">
+          <Text type="secondary">代理方式</Text>
+          <Select
+            value={action.type}
+            options={actionOptions.map(([option, label]) => ({ value: option, label, disabled: option === "load-balance" && devices.some((device) => device.client.startsWith("SURGE")) }))}
+            onChange={(type: Action["type"]) => {
+              setActionOverridden(true);
+              const inheritedMembers = action.type === "policy" && action.policy ? groupInfo[action.policy]?.members || [] : action.members || [];
+              setAction(type === "policy" ? { type, policy: policies[0] } : type === "DIRECT" || type === "REJECT" ? { type } : { type, interval:action.interval||600, tolerance:action.tolerance??100, members: inheritedMembers.filter(n=>nodes.includes(n)||policies.includes(n)) });
+            }}
+          />
+        </div>
+        <div className="combined-rule-top-field">
+          <Text type="secondary">测速间隔</Text>
+          <InputNumber disabled={!['url-test', 'fallback'].includes(action.type)} min={60} max={86400} value={action.interval} addonAfter="秒" onChange={(interval) => { setActionOverridden(true); setAction({ ...action, interval: interval || undefined }); }} />
+        </div>
+        <div className="combined-rule-top-field">
+          <Text type="secondary">容差</Text>
+          <InputNumber disabled={action.type !== "url-test"} min={0} max={5000} value={action.tolerance} addonAfter="ms" onChange={(tolerance) => { setActionOverridden(true); setAction({ ...action, tolerance: tolerance ?? undefined }); }} />
         </div>
         <div>
           <Text type="secondary">状态</Text>
           <div className="combined-rule-switch"><Switch checked={enabled} onChange={setEnabled} /> {enabled ? "启用" : "停用"}</div>
         </div>
-        <div className="combined-rule-inheritance">
-          <Text type="secondary">继承状态</Text>
-          <div>{isMaster ? <Tag color="purple">总规则</Tag> : base ? <Tag color="blue">继承总规则</Tag> : <Tag>独立子规则</Tag>}</div>
-        </div>
+        {base && actionOverridden && <Button className="combined-rule-restore-action" type="link" icon={<ReloadOutlined />} onClick={() => { setAction({ ...(inheritedAction || defaultAction()) }); setActionOverridden(false); }}>代理方式恢复继承</Button>}
       </div>
 
-      {base && (
-        <Alert
-          showIcon
-          type="info"
-          message="只保存与总规则不同的内容"
-          description="未修改的域名、外部规则和节点策略会继续跟随总规则更新。排除项仅从当前子规则中移除继承内容。"
-          style={{ marginBottom: 16 }}
-        />
-      )}
       {duplicateConflicts.length > 0 && (
         <Alert
           showIcon
@@ -278,61 +425,30 @@ export function RuleEditor({
         <Alert showIcon type="warning" message="存在域名包含关系" description={overlapWarnings.slice(0, 4).join("；")} style={{ marginBottom: 16 }} />
       )}
 
-      <div className="combined-rule-action-card">
-        <div>
-          <Text className="combined-rule-eyebrow">METHOD</Text>
-          <Title level={5}>代理方式</Title>
-        </div>
-        <div className="combined-rule-method-grid">
-          <div>
-            <Text type="secondary">处理方式</Text>
-            <Select
-              value={action.type}
-              options={actionOptions.map(([value, label]) => ({ value, label, disabled: value === "load-balance" && devices.some(d=>d.client.startsWith("SURGE")) }))}
-              onChange={(type: Action["type"]) => {
-                setActionOverridden(true);
-                setAction(type === "policy" ? { type, policy: policies[0] } : type === "DIRECT" || type === "REJECT" ? { type } : { type, members: [] });
-              }}
-            />
-          </div>
-          {["url-test", "fallback"].includes(action.type) && (
-            <div>
-              <Text type="secondary">测速间隔</Text>
-              <InputNumber min={60} max={86400} value={action.interval} addonAfter="秒" onChange={(interval) => { setActionOverridden(true); setAction({ ...action, interval: interval || undefined }); }} />
-            </div>
-          )}
-          {action.type === "url-test" && (
-            <div>
-              <Text type="secondary">容差</Text>
-              <InputNumber min={0} max={5000} value={action.tolerance} addonAfter="ms" onChange={(tolerance) => { setActionOverridden(true); setAction({ ...action, tolerance: tolerance ?? undefined }); }} />
-            </div>
-          )}
-          {base && actionOverridden && (
-            <Button
-              icon={<ReloadOutlined />}
-              onClick={() => { setAction({ ...(inheritedAction || defaultAction()) }); setActionOverridden(false); }}
-            >
-              恢复继承
-            </Button>
-          )}
-        </div>
-      </div>
-
       <div className="combined-rule-columns">
         <section className="combined-rule-panel">
           <div className="combined-rule-panel-head">
-            <div><Text className="combined-rule-eyebrow">MATCH</Text><Title level={5}>域名及匹配规则</Title></div>
-            <Button icon={<PlusOutlined />} onClick={() => setLocalFlows((items) => [...items, { match: "DOMAIN", domain: "" }])}>添加规则</Button>
+            <div><Title level={5}>域名规则</Title></div>
+            <Button icon={<PlusOutlined />} onClick={() => { setAddDomain(""); setAddMatch("DOMAIN-SUFFIX"); setAddOpen(true); }}>添加域名</Button>
           </div>
+
+          <Input
+            allowClear
+            prefix={<SearchOutlined />}
+            value={domainSearch}
+            placeholder="搜索继承和自定义规则"
+            onChange={(event) => { setDomainSearch(event.target.value); setDomainPage(1);setLocalPage(1); }}
+            className="combined-rule-search"
+          />
 
           {inheritedFlows.length > 0 && (
             <div className="combined-rule-inherited-list">
-              <Text strong>从总规则继承</Text>
-              {inheritedFlows.map((flow) => {
+              <Text strong>从总规则继承 <Tag>{inheritedFiltered.length}</Tag></Text>
+              {inheritedPage.map((flow) => {
                 const key = exclusionValue(flow);
                 const removed = excluded.includes(key);
                 return (
-                  <div className={`combined-rule-inherited-item ${removed ? "is-excluded" : ""}`} key={key}>
+                  <div className={`combined-rule-inherited-item ${removed ? "is-excluded" : ""}`} key={`${flow.match}:${key}`}>
                     <div><Tag>{flow.match}</Tag><Text delete={removed}>{flow.domain}</Text></div>
                     <Checkbox
                       checked={!removed}
@@ -343,12 +459,13 @@ export function RuleEditor({
                   </div>
                 );
               })}
+              {inheritedFiltered.length > 8 && <Pagination size="small" current={domainPage} pageSize={8} total={inheritedFiltered.length} showSizeChanger={false} onChange={setDomainPage} />}
             </div>
           )}
 
           <div className="combined-rule-local-list">
-            <Text strong>{base ? "当前规则新增" : "自定义规则"}</Text>
-            {localFlows.length ? localFlows.map((flow, index) => (
+            <Text strong>{base ? "自定义新增" : "自定义规则"}</Text>
+            {localFiltered.length ? localFiltered.slice((localCurrent-1)*10,localCurrent*10).map(({ flow, index }) => (
               <Row gutter={8} align="middle" wrap={false} key={index}>
                 <Col flex="142px">
                   <Select value={flow.match} options={matchOptions.map(([value, label]) => ({ value, label }))} onChange={(match) => updateFlow(index, { match })} />
@@ -360,7 +477,8 @@ export function RuleEditor({
                 </Col>
                 <Col flex="38px"><Button danger type="text" icon={<DeleteOutlined />} aria-label="删除匹配规则" onClick={() => setLocalFlows((items) => items.filter((_, position) => position !== index))} /></Col>
               </Row>
-            )) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="未添加本地匹配规则" />}
+            )) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={domainSearch?"没有匹配的条目":"暂无自定义域名"} />}
+            {localFiltered.length>10 && <Pagination size="small" current={localCurrent} pageSize={10} total={localFiltered.length} showSizeChanger={false} onChange={setLocalPage}/>}
           </div>
 
           <Divider>外部规则引用</Divider>
@@ -404,10 +522,10 @@ export function RuleEditor({
 
         <section className="combined-rule-panel node-panel">
           <div className="combined-rule-panel-head">
-            <div><Text className="combined-rule-eyebrow">ROUTE</Text><Title level={5}>节点选择与生效范围</Title></div>
+            <div><Title level={5}>节点选择</Title></div>
           </div>
           <div className="combined-rule-device-summary">
-            <Text strong>该规则方案的订阅链接</Text>
+
             <Space size={[6, 6]} wrap>
               {devices.length ? devices.map((device) => <Tag color="blue" key={device.id}>{device.name} · {device.client}</Tag>) : <Tag>生成订阅时选择</Tag>}
             </Space>
@@ -433,30 +551,60 @@ export function RuleEditor({
                       options={policies.map((policy) => ({ value: policy, label: policy }))}
                       onChange={(policy) => { setActionOverridden(true); setAction({ type: "policy", policy }); }}
                     />
+                    {selectedGroup && <>
+                      <div className="rule-policy-summary"><Text strong>当前成员 · {selectedGroup.members.length}</Text>
+                      {!readOnly && <Space wrap><Button size="small" onClick={()=>useMembers("url-test",false)}>动态选择</Button><Button size="small" onClick={()=>useMembers("select",true)}>手动指定</Button></Space>}</div>
+                      <Input allowClear prefix={<SearchOutlined/>} placeholder="搜索组内节点" value={nodeSearch} onChange={e=>setNodeSearch(e.target.value)}/>
+                      <div className="combined-rule-node-list">
+                      {selectedGroup.members.filter(n=>n.toLowerCase().includes(nodeSearch.toLowerCase())).map(n=><div className="combined-rule-node" key={n}><span>{n}</span><small>{nodeInfo.find(i=>i.name===n)?.protocol || "策略"}</small></div>)}
+                      </div>
+                      {devices.length>1&&<Text type="secondary">展示 {devices[0].name} 的成员，各客户端保留自己的兼容节点。</Text>}
+                    </>}
                   </div>
                 ) : (
                   <>
+                    <div className="rule-policy-summary"><Text strong>已选 {selectedCount} 个节点</Text>
+                      <Radio.Group size="small" optionType="button" value={viewMode} options={[{value:"dynamic",label:"动态选择"},{value:"manual",label:"手动指定"}]} onChange={e=>setViewMode(e.target.value)}/>
+                    </div>
+                    {viewMode==="dynamic" && <>
                     <div>
-                      <Text strong>策略组与指定节点 <Tag>{actionMembers.length}</Tag></Text>
-                      <Select
-                        mode="multiple"
-                        showSearch
-                        optionFilterProp="label"
-                        value={action.members || []}
-                        placeholder={devices.length === 1 ? "搜索策略组或节点" : "搜索各链接共有的节点或策略组"}
-                        options={actionMembers.map((member) => ({ value: member, label: nodes.includes(member) ? `${member} · 节点` : `${member} · 策略组` }))}
-                        onChange={(members) => { setActionOverridden(true); setAction({ ...action, members }); }}
+                      <Text strong>机场 <Tag>{workspace.airports.length}</Tag></Text>
+                      <Checkbox.Group
+                        className="combined-rule-choice-grid two-columns"
+                        value={action.airports || []}
+                        options={workspace.airports.map((airport) => ({ value: airport, label: <span><b>{airport}</b><small>{airportCounts.get(airport) || 0} 个节点</small></span> }))}
+                        onChange={(airports) => { setActionOverridden(true); setAction({ ...action, airports: airports.map(String) }); }}
                       />
-                      <Text type="secondary">{devices.length === 1 ? `${policies.length} 个策略组，${nodes.length} 个节点` : `${devices.length} 条链接共有 ${policies.length} 个策略组及 ${nodes.length} 个同名节点`}</Text>
                     </div>
                     <div>
-                      <Text strong>按机场动态选择 <Tag>{workspace.airports.length}</Tag></Text>
-                      <Select mode="multiple" showSearch optionFilterProp="label" value={action.airports || []} placeholder="搜索机场" options={workspace.airports.map((item) => ({ value: item, label: item }))} onChange={(airports) => { setActionOverridden(true); setAction({ ...action, airports }); }} />
+                      <Text strong>地区 <Tag>{workspace.regions.length}</Tag></Text>
+                      <Checkbox.Group
+                        className="combined-rule-choice-grid two-columns region-choices"
+                        value={action.regions || []}
+                        options={workspace.regions.map((region) => ({ value: region, label: <span><b>{region}</b><small>{regionCounts.get(region) || 0} 个节点</small></span> }))}
+                        onChange={(regions) => { setActionOverridden(true); setAction({ ...action, regions: regions.map(String) }); }}
+                      />
                     </div>
+                    </>}
                     <div>
-                      <Text strong>按地区动态选择 <Tag>{workspace.regions.length}</Tag></Text>
-                      <Select mode="multiple" showSearch optionFilterProp="label" value={action.regions || []} placeholder="搜索地区" options={workspace.regions.map((item) => ({ value: item, label: item }))} onChange={(regions) => { setActionOverridden(true); setAction({ ...action, regions }); }} />
+                      <Text strong>具体节点 <Tag>{filteredNodes.length}</Tag></Text>
+                      <Input allowClear prefix={<SearchOutlined />} value={nodeSearch} placeholder="搜索节点、协议、机场或地区" onChange={(event) => setNodeSearch(event.target.value)} />
+                      <div className="combined-rule-node-list">
+                        {filteredNodes.slice(0, 150).map((node) => {
+                          const dynamic = matchesDynamicFilter(node);
+                          const checked = (selectedNodeMembers.includes(node.name) || dynamic) && !excludedMembers.includes(node.name);
+                          return <label className={`combined-rule-node ${checked ? "is-checked" : ""}`} key={node.name}>
+                            <Checkbox checked={checked} onChange={(event) => toggleNode(node, event.target.checked)} />
+                            <span className="combined-rule-node-name">{node.name}<small>{[node.protocol, node.airport, node.region].filter(Boolean).join(" · ")}</small></span>
+                            {dynamic && <Tag color={excludedMembers.includes(node.name) ? "default" : "blue"}>{excludedMembers.includes(node.name) ? "已排除" : "动态命中"}</Tag>}
+                          </label>;
+                        })}
+                        {!filteredNodes.length && <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="没有匹配节点" />}
+                        {filteredNodes.length > 150 && <Text type="secondary">仅显示前 150 个结果，请继续缩小搜索范围。</Text>}
+                      </div>
                     </div>
+                    <div><Text strong>追加已有策略组</Text>
+                    <Select mode="multiple" showSearch placeholder="可选" value={selectedPolicyMembers} options={policies.map(p=>({value:p,label:p}))} onChange={members=>{setActionOverridden(true);setAction({...action,members:[...members,...selectedNodeMembers]})}}/></div>
                   </>
                 )}
               </div>
@@ -475,13 +623,40 @@ export function RuleEditor({
           </div>
         </section>
       </div>
-      <div className="combined-rule-bottom-summary">
-        <span>继承 {effectiveInherited.length} 条</span>
-        <span>新增 {localFlows.length} 条</span>
-        <span>排除 {excluded.length} 条</span>
-        <span>外部引用 {inheritedReferences.length + references.length} 个</span>
-        <span>{sameAction(action, inheritedAction) && base ? "节点设置继承" : "节点设置已覆盖"}</span>
+      </fieldset>
+      <Modal
+        open={addOpen}
+        title="添加域名或匹配规则"
+        okText="添加"
+        cancelText="取消"
+        okButtonProps={{ disabled: Boolean(addError) }}
+        onCancel={() => setAddOpen(false)}
+        onOk={addFlow}
+      >
+        <div className="combined-rule-add-dialog">
+          <Text type="secondary">匹配方式</Text>
+          <Select value={addMatch} options={matchOptions.map(([value, label]) => ({ value, label }))} onChange={setAddMatch} />
+          <Text type="secondary">域名或匹配内容</Text>
+          <Input autoFocus status={addError ? "error" : undefined} value={addDomain} placeholder="例如 youtube.com" onChange={(event) => setAddDomain(event.target.value)} onPressEnter={addFlow} />
+          {addError ? <Alert type="error" showIcon message={addError} /> : inheritedOwner ? <Alert type="info" showIcon message={`将覆盖总规则「${inheritedOwner.name}」的处理方式`} description="这属于有效的子规则覆盖，只对当前规则方案生效。" /> : normalizedAddDomain ? <Alert type="success" showIcon message="可以添加" /> : null}
+        </div>
+      </Modal>
+      <div className="combined-rule-footer">
+        <div>
+          <Text type="secondary">{readOnly?"总规则仅供查看":"保存后，客户端下次更新订阅时生效。"}</Text>
+          <div className="combined-rule-bottom-summary">
+            <span>继承 {effectiveInherited.length} 条</span>
+            <span>{base?"新增":"自定义"} {localFlows.length} 条</span>
+            <span>排除 {excluded.length} 条</span>
+            <span>外部引用 {inheritedReferences.length + references.length} 个</span>
+          </div>
+        </div>
+        <Space>
+          {onRestore && <Button icon={<ReloadOutlined />} disabled={readOnly || busy} onClick={onRestore}>恢复继承</Button>}
+          <Button onClick={onClose}>{readOnly?"返回":"取消"}</Button>
+          {!readOnly && <Button type="primary" loading={saving || busy} onClick={() => void save()}>保存修改</Button>}
+        </Space>
       </div>
-    </Drawer>
+    </div>
   );
 }

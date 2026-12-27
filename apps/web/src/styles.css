@@ -231,6 +231,9 @@ body {
   width: 100%;
   margin: 0 auto;
 }
+.app-content.routing-content {
+  max-width: none;
+}
 .content-heading {
   min-height: 70px;
   display: flex;
@@ -1087,25 +1090,15 @@ body {
   margin-bottom: 12px;
 }
 
-.device-name-cell,
-.device-url-cell {
-  display: grid;
-  min-width: 0;
-  gap: 6px;
-}
-
-.device-url-cell .ant-typography code {
-  display: block;
-  max-width: 360px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .device-binding-list {
   display: grid;
   gap: 10px;
   margin-top: 12px;
+}
+
+.legacy-subscriptions-tool {
+  margin-top: 20px;
+  background: #fff;
 }
 
 .device-binding-list .ant-form-item {

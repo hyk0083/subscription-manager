@@ -1,20 +1,19 @@
-.combined-rule-drawer .ant-drawer-body { background: #f6f8fb; padding: 20px; }
-.combined-rule-drawer .ant-drawer-footer { padding: 14px 20px; }
-.combined-rule-footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.combined-rule-topbar { display: grid; grid-template-columns: minmax(260px, 1fr) 120px 160px; gap: 18px; align-items: end; background: #fff; border: 1px solid #e8ecf3; border-radius: 14px; padding: 18px; margin-bottom: 16px; }
+.combined-rule-page { background: #f5f7fb; min-height: calc(100vh - 170px); padding: 0 0 88px; }
+.combined-rule-fields { min-width: 0; border: 0; padding: 0; margin: 0; }
+.combined-rule-fields:disabled { opacity: .72; }
+.combined-rule-footer { position: sticky; bottom: 8px; z-index: 8; display: flex; align-items: center; justify-content: space-between; gap: 16px; background: rgba(255,255,255,.96); border: 1px solid #dfe6f1; border-radius: 12px; box-shadow: 0 5px 24px rgba(27,55,100,.14); padding: 12px 18px; margin-top: 16px; backdrop-filter: blur(8px); }
+.combined-rule-topbar { display: grid; grid-template-columns: minmax(240px, 1.35fr) minmax(160px, .8fr) 150px 140px 96px; gap: 16px; align-items: end; background: #fff; border: 1px solid #e3e9f2; border-radius: 13px; padding: 19px 21px; margin-bottom: 18px; }
 .combined-rule-title-field .ant-input { margin-top: 6px; font-size: 16px; font-weight: 600; }
+.combined-rule-top-field { display: grid; gap: 6px; }
+.combined-rule-top-field .ant-select, .combined-rule-top-field .ant-input-number { width: 100%; }
 .combined-rule-switch { height: 32px; display: flex; gap: 8px; align-items: center; }
-.combined-rule-inheritance > div { height: 32px; display: flex; align-items: center; }
+.combined-rule-restore-action { grid-column: 1 / -1; justify-self: start; padding: 0; height: 24px; }
 .combined-rule-eyebrow { color: #64748b; font-size: 11px; font-weight: 700; letter-spacing: .12em; }
-.combined-rule-action-card { background: linear-gradient(135deg, #fff 0%, #f8fbff 100%); border: 1px solid #dce6f4; border-radius: 14px; padding: 18px; margin-bottom: 16px; }
-.combined-rule-action-card h5, .combined-rule-panel h5 { margin: 2px 0 0 !important; }
-.combined-rule-action-card > div:first-child { margin-bottom: 14px; }
-.combined-rule-method-grid { display: grid; grid-template-columns: minmax(200px, 1fr) 190px 170px auto; gap: 12px; align-items: end; }
-.combined-rule-method-grid > div { display: grid; gap: 5px; }
-.combined-rule-method-grid .ant-select, .combined-rule-method-grid .ant-input-number { width: 100%; }
+.combined-rule-panel h5 { margin: 2px 0 0 !important; }
 .combined-rule-columns { display: grid; grid-template-columns: minmax(0, 1.08fr) minmax(360px, .92fr); gap: 16px; align-items: start; }
-.combined-rule-panel { background: #fff; border: 1px solid #e8ecf3; border-radius: 14px; padding: 18px; min-width: 0; }
+.combined-rule-panel { background: #fff; border: 1px solid #e3e9f2; border-radius: 13px; padding: 18px 20px; min-width: 0; }
 .combined-rule-panel-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 15px; }
+.combined-rule-search { margin-bottom: 14px; }
 .combined-rule-inherited-list, .combined-rule-local-list { display: grid; gap: 8px; margin-bottom: 16px; }
 .combined-rule-inherited-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: #f6f8fb; border: 1px solid #edf0f5; border-radius: 9px; padding: 8px 10px; }
 .combined-rule-inherited-item.is-excluded { background: #fff7ed; border-color: #fed7aa; }
@@ -27,6 +26,19 @@
 .combined-rule-route-fields { display: grid; gap: 14px; margin-bottom: 14px; }
 .combined-rule-route-fields > div { display: grid; gap: 7px; }
 .combined-rule-route-fields .ant-select { width: 100%; }
+.combined-rule-choice-grid { display: grid; gap: 8px; }
+.combined-rule-choice-grid.two-columns { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.combined-rule-choice-grid .ant-checkbox-wrapper { display: flex; align-items: center; gap: 7px; min-width: 0; margin: 0; padding: 10px 12px; border: 1px solid #e3e9f2; border-radius: 8px; transition: border-color .15s,background .15s; }
+.combined-rule-choice-grid .ant-checkbox-wrapper:has(.ant-checkbox-checked) { border-color: #a8c4ff; background: #f2f7ff; }
+.combined-rule-choice-grid .ant-checkbox-wrapper > span:last-child { min-width: 0; flex: 1; }
+.combined-rule-choice-grid .ant-checkbox-wrapper span > span { display: flex; align-items: center; min-width: 0; }
+.combined-rule-choice-grid small { margin-left: auto; color: #748199; }
+.combined-rule-node-list { max-height: 272px; overflow: auto; border-top: 1px solid #edf1f6; }
+.combined-rule-node { display: flex; align-items: center; gap: 9px; min-height: 46px; padding: 7px 4px; border-bottom: 1px solid #edf1f6; cursor: pointer; }
+.combined-rule-node.is-checked { background: #f7faff; }
+.combined-rule-node-name { flex: 1; min-width: 0; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.combined-rule-node-name small { display: block; font-weight: 400; color: #75839a; overflow: hidden; text-overflow: ellipsis; }
+.combined-rule-add-dialog { display: grid; gap: 10px; padding-top: 4px; }
 .combined-rule-result-summary { background: #f8fafc; border-radius: 10px; padding: 14px; }
 .combined-rule-result-summary ol { color: #475569; margin: 10px 0; padding-left: 22px; }
 .combined-rule-bottom-summary { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
@@ -35,14 +47,31 @@
   .combined-rule-topbar { grid-template-columns: 1fr 1fr; }
   .combined-rule-title-field { grid-column: 1 / -1; }
   .combined-rule-columns { grid-template-columns: 1fr; }
-  .combined-rule-method-grid { grid-template-columns: 1fr 1fr; }
 }
 @media (max-width: 560px) {
-  .combined-rule-drawer .ant-drawer-body { padding: 12px; }
+  .combined-rule-page { padding-bottom: 120px; }
   .combined-rule-topbar { grid-template-columns: 1fr; }
   .combined-rule-title-field { grid-column: auto; }
   .combined-rule-reference-edit { grid-template-columns: 1fr auto; }
   .combined-rule-reference-edit > .ant-radio-group { grid-row: 2; }
   .combined-rule-footer { align-items: flex-start; flex-direction: column; }
-  .combined-rule-method-grid { grid-template-columns: 1fr; }
+  .combined-rule-choice-grid.two-columns { grid-template-columns: 1fr; }
 }
+.rule-policy-summary{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin:9px 0}
+.combined-rule-node small{margin-left:auto;color:#738299}
+.combined-rule-choice-grid.region-choices{max-height:208px;overflow-y:auto}
+.combined-rule-panel{overflow-wrap:anywhere}
+.combined-rule-panel .ant-checkbox-group{width:100%}
+.combined-rule-fields:disabled .ant-select,.combined-rule-fields:disabled .ant-input-number{pointer-events:none}
+.combined-rule-route-fields>div{min-width:0}
+.combined-rule-inherited-item .ant-checkbox-wrapper{white-space:nowrap}
+.combined-rule-local-list .ant-row>.ant-col{min-width:0}
+.combined-rule-columns{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media(max-width:1120px){.combined-rule-topbar{grid-template-columns:1.4fr 1.15fr 1fr 1fr 78px;gap:9px;padding:16px}.combined-rule-panel{padding:15px}.combined-rule-panel-head{flex-wrap:wrap}.combined-rule-topbar>div{min-width:0}}
+@media(max-width:760px){.combined-rule-columns{grid-template-columns:minmax(0,1fr)}.combined-rule-topbar{grid-template-columns:1fr 1fr}.combined-rule-title-field{grid-column:1/-1}.combined-rule-fields{width:100%}.combined-rule-panel-head{flex-wrap:wrap}.combined-rule-reference-edit{grid-template-columns:minmax(0,1fr) auto}.combined-rule-local-list .ant-row{flex-wrap:wrap!important}.combined-rule-local-list .ant-row>.ant-col:first-child{flex-basis:100%!important;margin-bottom:4px}}
+.combined-rule-device-summary {padding:0;background:transparent;max-height:62px;overflow:auto;gap:0}
+.combined-rule-footer .combined-rule-bottom-summary{margin-top:4px}
+.combined-rule-panel .combined-rule-inherited-list{gap:5px}
+.combined-rule-page .combined-rule-footer{padding-block:9px}
+.combined-rule-page .ant-tag {max-width:100%;overflow-wrap:anywhere;white-space:normal}
+.combined-rule-inherited-item>div{min-width:0;overflow-wrap:anywhere}

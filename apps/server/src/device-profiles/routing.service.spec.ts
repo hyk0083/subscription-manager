@@ -7,6 +7,7 @@ const child = { ...master,id:"child",userId:user.id,user:{username:user.username
 const profile={id:"mac",userId:user.id,user:child.user,enabled:true,planId:"child",updatedAt:new Date(),client:"SURGE_MAC",name:"Laptop",templateCiphertext:"example",token:"a".repeat(43)};
 function fixture(){
  const db={
+  domainRuleList:{findUnique:jest.fn().mockResolvedValue(null)},
   routingPlan:{findMany:jest.fn().mockResolvedValue([master,child]),updateMany:jest.fn()},
   user:{findMany:jest.fn().mockResolvedValue([user])},
   ruleSet:{findMany:jest.fn().mockResolvedValue([])},

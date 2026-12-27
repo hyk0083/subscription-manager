@@ -1,0 +1,21 @@
+.plan-links { display: grid; gap: 16px; }
+.plan-links-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.plan-links-head h4 { margin: 0 0 3px; }
+.plan-links-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.plan-link-card { min-height: 238px; padding: 19px; border: 1px solid #e3e9f2; border-radius: 13px; background: #fff; box-shadow: 0 2px 4px #25395d08; display: flex; flex-direction: column; gap: 14px; }
+.plan-link-card.is-enabled { border-color: #ceddf7; }
+.plan-link-card.is-extra { border-style: dashed; }
+.plan-link-top { display: flex; align-items: center; gap: 12px; }
+.plan-link-logo { width: 42px; height: 42px; border-radius: 11px; display: grid; place-items: center; font-weight: 800; color: #255de5; background: #eaf1ff; }
+.tone-cyan { color: #087c93; background: #e6f8fb; }.tone-purple { color: #7048c9; background: #f1ebff; }.tone-magenta { color: #b43879; background: #fdebf5; }.tone-green { color: #088765; background: #e6f7f0; }.tone-orange { color: #b66a12; background: #fff3df; }
+.plan-link-name { min-width: 0; display: grid; gap: 3px; }
+.plan-link-url { background: #f5f7fb; border-radius: 8px; padding: 8px 8px 8px 12px; display: flex; align-items: center; gap: 6px; }
+.plan-link-url code { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #54617a; font-size: 12px; }
+.plan-link-actions { display: flex; gap: 7px; flex-wrap: wrap; margin-top: auto; }
+.plan-link-missing { margin: auto 0 0; min-height: 112px; border: 1px dashed #d6dfed; border-radius: 10px; display: grid; place-items: center; align-content: center; gap: 12px; text-align: center; padding: 16px; }
+.plan-link-form-block { display: grid; gap: 10px; padding: 13px 0; }
+.plan-link-form-block .ant-checkbox-group { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+.plan-link-preview { margin-top: 16px; }
+.plan-preview-row { display: grid; grid-template-columns: minmax(180px, 1fr) auto minmax(130px, .5fr); gap: 10px; align-items: center; min-height: 42px; border-bottom: 1px solid #eef1f5; }
+.plan-preview-row.is-shadowed { opacity: .5; }
+@media (max-width: 760px) { .plan-links-grid { grid-template-columns: 1fr; }.plan-links-head { align-items: flex-start; flex-direction: column; }.plan-link-form-block .ant-checkbox-group { grid-template-columns: 1fr; }.plan-preview-row { grid-template-columns: 1fr auto; }.plan-preview-row .ant-typography { grid-column: 1 / -1; } }

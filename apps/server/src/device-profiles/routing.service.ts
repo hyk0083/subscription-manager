@@ -1,3 +1,6 @@
+import { reconcileLibrary } from "./routing-library";
+import { LIBRARY_SCOPE } from "./routing-bootstrap";
+import { describeGroups } from "./routing-metadata";
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { DeviceClient, DeviceProfile, Prisma, RoutingPlan, UserRole } from '@prisma/client';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -20,17 +23,21 @@ const json = (input:unknown) => input as Prisma.InputJsonValue;
 const rulesOf = (plan?: RoutingPlan) => (plan?.rules || []) as unknown as Override[];
 const idsOf = (entries:Override[]) => [...new Set(entries.flatMap(r => (r.refs||[]).filter(x=>x.mode==='dynamic').map(x=>x.sourceId)))];
 const publicRules = (plan:RoutingPlan) => rulesOf(plan).map(r=>({...r,refs:r.refs?.map(({snapshot,...ref})=>({...ref,count:snapshot?.length}))}));
-type Version = {id:string;createdAt:string;name:string;rules:Override[];fallback:string|null};
-type Profile = Pick<DeviceProfile,'id'|'planId'|'userId'|'client'|'templateCiphertext'|'token'|'updatedAt'>;
-type Output = ReturnType<typeof compileRules> & {fallback:string|null};
+type Version = {order?:string[];id:string;createdAt:string;name:string;rules:Override[];fallback:string|null};
+type Profile = Pick<DeviceProfile,'id'|'planId'|'userId'|'client'|'templateCiphertext'|'token'|'updatedAt'> & {sourceGroups?:unknown};
+type Output = ReturnType<typeof compileRules> & {fallback:string|null;baseline?:Rule[]};
 
 export function compilePlan(master:RoutingPlan,plan:RoutingPlan|undefined,flows:Map<string,Flow[]>,strict=true):Output {
-  const result=compileRules(rulesOf(master) as Rule[], rulesOf(plan),flows);
+  const order = new Map((Array.isArray(plan?.groupOrder)?plan.groupOrder:[]).map((id,i)=>[id,i]));
+  const arranged = (items:Override[])=>items.slice().sort((a,b)=>(order.get(a.id)??Infinity)-(order.get(b.id)??Infinity));
+  const result=compileRules(arranged(rulesOf(master)) as Rule[], arranged(rulesOf(plan)),flows);
   if(strict && result.conflicts.length) reject(result.conflicts.slice(0,4).join('；'));
   return {...result,fallback:plan?.fallback ?? master.fallback};
 }
 function render(profile:Profile,template:string,compiled:Output) {
-  const lines=compiled.rows.map(r=>[r.match,r.domain,r.policy,...(r.noResolve?['no-resolve']:[])].join(','));
+  const reconciled=reconcileLibrary(profile.client,template,compiled.baseline||[],compiled.rows);
+  template=reconciled.template;
+  const lines=reconciled.rows.map(r=>[r.match,r.domain,r.policy,...(r.noResolve?['no-resolve']:[])].join(','));
   const withGroups=compiled.groups.length ? applyGroups(profile.client,template,compiled.groups) : template;
   return renderRouting(profile.client,withGroups,lines,compiled.fallback,subscriptionBase()+'/sub/'+profile.token);
 }
@@ -42,13 +49,14 @@ function asList(input:unknown):string[] {
 export class RoutingService {
   constructor(private readonly db:PrismaService, private readonly crypto:SecretCryptoService) {}
 
-  private readonly metadata = new Map<string, Omit<ReturnType<typeof inspectTemplate>, "rules">>();
+  private readonly metadata = new Map<string, Omit<ReturnType<typeof inspectTemplate>, "rules"> & ReturnType<typeof describeGroups>>();
   private inspect(d:Profile) {
     const key = d.id + ":" + d.updatedAt.getTime();
     const cached = this.metadata.get(key);
     if (cached) return cached;
-    const {policies, nodes, fallback} = inspectTemplate(d.client,this.crypto.decrypt(d.templateCiphertext));
-    const result={policies,nodes,fallback};
+    const text=this.crypto.decrypt(d.templateCiphertext);
+    const {policies, nodes, fallback} = inspectTemplate(d.client,text);
+    const result={policies,nodes,fallback,...describeGroups(d.client,text,nodes,d.sourceGroups)};
     if(this.metadata.size>=64)this.metadata.delete(this.metadata.keys().next().value!);
     this.metadata.set(key,result);
     return result;
@@ -86,12 +94,12 @@ export class RoutingService {
       if(Array.isArray(d.sourceGroups)) for(const b of d.sourceGroups as any[]) if(b?.group)airports.add(b.group);
       info.nodes.forEach(n=>regions.add(regionForNodeName(n)));
       return {id:d.id,name:d.name,username:d.user.username,client:d.client,enabled:d.enabled,planId:d.planId,
-        policies:info.policies,nodes:info.nodes,fallback:info.fallback,url:subscriptionBase()+'/sub/'+d.token,
+        ...info,url:subscriptionBase()+'/sub/'+d.token,
         compatibility:{output:info.nodes.length,...compat.get(d.id)}};
     });
     return {revision,users,sources,devices:links,airports:[...airports],regions:[...regions],
       common:publicRules(master),fallback:master.fallback,plans:plans.filter(p=>p.userId).map(p=>({
-        id:p.id,name:p.name,userId:p.userId,username:p.user?.username,rules:publicRules(p),fallback:p.fallback
+        id:p.id,name:p.name,userId:p.userId,username:p.user?.username,order:p.groupOrder||[],rules:publicRules(p),fallback:p.fallback
       }))};
   }
 
@@ -101,9 +109,18 @@ export class RoutingService {
     return flows;
   }
 
+  private baseline?:Rule[];
+  private async library(){
+    if(!this.baseline){
+      const stored=await this.db.domainRuleList.findUnique({where:{scope:LIBRARY_SCOPE}});
+      this.baseline=(stored?.rules||[]) as unknown as Rule[];
+    }
+    return this.baseline;
+  }
+
   private async compile(master:RoutingPlan,plan?:RoutingPlan,strict=true){
     const refs=idsOf([...rulesOf(master),...rulesOf(plan)]);
-    return compilePlan(master,plan,await readSources(this.db,refs),strict);
+    return {...compilePlan(master,plan,await readSources(this.db,refs),strict),baseline:await this.library()};
   }
 
   async current(profile:Profile) {
@@ -123,12 +140,13 @@ export class RoutingService {
     const compiled=await this.current(profile);
     const result=inspectTemplate(profile.client,await this.renderForPreview(profile,compiled));
     const seen=new Set<string>();
-    const rows=result.rules.map((line,index)=>{
+    const byKey=new Map(compiled.rows.map(r=>[r.match+"|"+r.domain,r]));
+    const rows=result.rules.map((line)=>{
       const [match,domain,policy]=line.split(',').map(x=>x.trim());
       const key=match+'|'+domain;
       const shadowed=seen.has(key);
       seen.add(key);
-      if (index<compiled.rows.length)return {...compiled.rows[index],shadowed};
+      if (!shadowed && byKey.has(key))return {...byKey.get(key)!,shadowed};
       const final=match==='FINAL'||match==='MATCH';
       return {match,domain:final?'全部未匹配流量':domain,policy:final?domain:policy,origin:final?'默认兜底':'原始模板',shadowed};
     });
@@ -170,7 +188,10 @@ export class RoutingService {
     const fallback=old?old.fallback:body.fallback?safeLabel(body.fallback,128):null;
     const name=common?'总规则':safeLabel(old?.name??body.name??plan.name);
     if(plans.some(p=>p.userId===plan.userId&&p.id!==id&&p.name===name))reject('该用户已有同名方案');
-    const draft:RoutingPlan={...plan,name,rules:rules as unknown as Prisma.JsonValue,fallback};
+    const nextOrder=common?[]:old?old.order||[]:body.order!==undefined?asList(body.order):asList(plan.groupOrder||[]);
+    const validIds=new Set([...rulesOf(master),...rules].map(r=>r.id));
+    const groupOrder=nextOrder.filter(k=>validIds.has(k));
+    const draft:RoutingPlan={...plan,name,groupOrder,rules:rules as unknown as Prisma.JsonValue,fallback};
     const root=common?draft:master;
     const next=common?undefined:draft;
     if(common) {
@@ -188,16 +209,16 @@ export class RoutingService {
     for(const d of devices){
       if(!common && d.planId!==id) continue;
       const sub=common?plans.find(p=>p.id===d.planId):next;
-      let output=check;
+      let output:Output=check;
       if(common&&sub){
         if(!variants.has(sub.id))variants.set(sub.id,await this.compile(root,sub));
         output=variants.get(sub.id)!;
       }
       this.renderForPreview(d,output);
     }
-    const snapshot={id:randomUUID(),createdAt:new Date().toISOString(),name:plan.name,rules:rulesOf(plan),fallback:plan.fallback};
+    const snapshot={order:plan.groupOrder||[],id:randomUUID(),createdAt:new Date().toISOString(),name:plan.name,rules:rulesOf(plan),fallback:plan.fallback};
     const update=await this.db.routingPlan.updateMany({where:{id,version:plan.version},data:{
-      name,fallback,rules:json(rules),history:json([snapshot,...history].slice(0,10)),version:{increment:1}
+      name,fallback,groupOrder,rules:json(rules),history:json([snapshot,...history].slice(0,10)),version:{increment:1}
     }});
     if(!update.count)throw new ConflictException('页面已过期，请刷新');
     return this.workspace(actor);

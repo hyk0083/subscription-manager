@@ -214,7 +214,8 @@ const resolveGroups = (parsed: ParsedTemplate, input: InputGroup[]) => {
         (!airports.length || airportNodes.has(node)) &&
         (!regions.length || regionSet.has(regionForNodeName(node))))
       : [];
-    const members = [...new Set([...filtered, ...explicit])];
+    const excluded = new Set(stringList(action.excludedMembers, "排除节点"));
+    const members = [...new Set([...filtered, ...explicit])].filter(m=>!excluded.has(m));
     if (!members.length) fail(`动态策略组「${names[index]}」没有可用成员`);
     positiveInteger(action.interval, 300, "测速间隔");
     tolerance(action.tolerance);

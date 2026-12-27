@@ -1,11 +1,11 @@
 export type Flow = {match:string; domain:string; noResolve?:boolean};
 export type Source = {id:string;name:string;provider:string;count:number;updatedAt:string};
 export type Reference = {id?:string;sourceId:string;mode:"dynamic"|"static";excluded:string[];count?:number;name?:string};
-export type Action = {type:"DIRECT"|"REJECT"|"policy"|"select"|"url-test"|"fallback"|"load-balance";policy?:string;members?:string[];regions?:string[];airports?:string[];interval?:number;tolerance?:number};
+export type Action = {type:"DIRECT"|"REJECT"|"policy"|"select"|"url-test"|"fallback"|"load-balance";policy?:string;members?:string[];excludedMembers?:string[];regions?:string[];airports?:string[];interval?:number;tolerance?:number};
 export type Rule = {id:string;name:string;enabled:boolean;flows:Flow[];refs:Reference[];excluded:string[];action:Action};
 export type Override = {id:string;name?:string;enabled?:boolean;flows?:Flow[];refs?:Reference[];excluded?:string[];action?:Action};
-export type Link = {compatibility?:{output:number; skipped:{protocol:string;count:number}[];warnings:string[]};id:string;name:string;client:string;username:string;enabled:boolean;planId:string|null;policies:string[];nodes:string[];fallback:string;url:string};
-export type Plan = {id:string;name:string;userId:string;username:string;rules:Override[];fallback?:string|null};
+export type Link = {nodeInfo?:{name:string;region:string;airport:string;protocol:string}[];groupInfo?:Record<string,{type:string;members:string[];interval?:number;tolerance?:number}>;compatibility?:{output:number; skipped:{protocol:string;count:number}[];warnings:string[]};id:string;name:string;client:string;username:string;enabled:boolean;planId:string|null;policies:string[];nodes:string[];fallback:string;url:string};
+export type Plan = {order?:string[];id:string;name:string;userId:string;username:string;rules:Override[];fallback?:string|null};
 export type Workspace = {revision:string;common:Rule[];fallback:string|null;plans:Plan[];devices:Link[];sources:Source[];airports:string[];regions:string[];users:{id:string;username:string}[]};
 export type RequestFn=<T>(path:string,options?:RequestInit)=>Promise<T>;
 export type Preview={rows:{match:string;domain:string;policy:string;origin:string;shadowed?:boolean}[];fallback:string};
