@@ -158,8 +158,6 @@ const parseSurge = (template: string): ParsedTemplate => {
     nodes,
     groups,
     render: (compiled) => {
-      if (compiled.some((group) => group.action.type === "load-balance"))
-        fail("Surge 不支持此动态负载均衡策略");
       const output = compiled.map(({ name, action, members }) => {
         const tokens = [action.type, ...members];
         if (action.type !== "select") {

@@ -1,3 +1,7 @@
+import type {ManagedPolicy} from "./managed-policy";
+import {applyPolicies} from "./policy-output";
+import {validatePolicyGraph,parseManagedPolicy} from "./policy-validation";
+import {checkTemplateGraph,asPolicy,dependencies,ruleUsers,neededPolicies} from "./policy-catalog";
 import {applyNetwork, validateNetwork, NetworkSettings} from "./client-network";
 import { eventView, summaries } from "./device-usage";
 import { reconcileLibrary } from "./routing-library";
@@ -37,7 +41,7 @@ type ClientOptions = Partial<Record<DeviceClient,NetworkSettings>>;
 const optionsOf=(p?:RoutingPlan):ClientOptions=>(p?.network??{}) as ClientOptions;
 type Version = {network?:ClientOptions;baseId?:string|null;order?:string[];id:string;createdAt:string;name:string;rules:Override[];fallback:string|null};
 type Profile = Pick<DeviceProfile,'id'|'planId'|'userId'|'client'|'templateCiphertext'|'token'|'updatedAt'> & {sourceGroups?:unknown};
-type Output = ReturnType<typeof compileRules> & {fallback:string|null;baseline?:Rule[];network:ClientOptions};
+type Output = ReturnType<typeof compileRules> & {catalog?:ManagedPolicy[];fallback:string|null;baseline?:Rule[];network:ClientOptions};
 
 export function compilePlan(master:RoutingPlan,plan:RoutingPlan|undefined,flows:Map<string,Flow[]>,strict=true):Output {
   const order = new Map((Array.isArray(plan?.groupOrder)?plan.groupOrder:[]).map((id,i)=>[id,i]));
@@ -47,6 +51,18 @@ export function compilePlan(master:RoutingPlan,plan:RoutingPlan|undefined,flows:
   return {...result,network:optionsOf(plan),fallback:plan?.fallback ?? master.fallback};
 }
 function render(profile:Profile,template:string,compiled:Output) {
+  if(compiled.catalog?.length){
+    const names=new Set(compiled.rows.map(r=>r.policy));
+    if(compiled.fallback)names.add(compiled.fallback);
+    for(const g of compiled.groups)for(const name of g.action.members||[])names.add(name);
+    const info=inspectTemplate(profile.client,template);
+    const needed=neededPolicies(compiled.catalog,names,info.policies);
+    if(needed.length){
+      const meta=describeGroups(profile.client,template,info.nodes,profile.sourceGroups);
+      checkTemplateGraph(needed,meta.groupInfo,meta.nodeInfo);
+    }
+    if(needed.length)template=applyPolicies(profile.client,template,needed);
+  }
   const reconciled=reconcileLibrary(profile.client,template,compiled.baseline||[],compiled.rows);
   template=reconciled.template;
   const lines=reconciled.rows.map(r=>[r.match,r.domain,r.policy,...(r.noResolve?['no-resolve']:[])].join(','));
@@ -77,16 +93,17 @@ export class RoutingService {
 
   private async state(actor:AuthUser) {
     const own=visibleTo(actor);
-    const [plans,devices]=await Promise.all([
+    const [plans,devices,policies]=await Promise.all([
       this.db.routingPlan.findMany({where:actor.role==='ADMIN'?{}:{OR:[{userId:null},own]},include:{user},orderBy:{id:'asc'}}),
       this.db.deviceProfile.findMany({where:own,include:{user,downloads:{orderBy:{createdAt:"desc"},take:1}},orderBy:{id:'asc'}}),
+      this.db.managedPolicyGroup.findMany({where:actor.role==='ADMIN'?{}:{OR:[{ownerId:null},{ownerId:actor.id}]},orderBy:{id:'asc'}}),
     ]);
     const master=plans.find(p=>p.id==='master');
     if(!master)throw new NotFoundException("未初始化默认基础规则");
     const revision=createHash('sha256').update(JSON.stringify([
-      plans.map(p=>[p.id,p.baseId,p.version]),devices.map(d=>[d.id,d.updatedAt,d.planId])
+      policies.map(g=>[g.id,g.version]),plans.map(p=>[p.id,p.baseId,p.version]),devices.map(d=>[d.id,d.updatedAt,d.planId])
     ])).digest('hex');
-    return {master,plans,devices,revision};
+    return {master,plans,devices,policies,revision};
   }
 
   private async editable(actor:AuthUser,body:any) {
@@ -96,7 +113,7 @@ export class RoutingService {
   }
 
   async workspace(actor:AuthUser) {
-    const {plans,master,devices,revision}=await this.state(actor);
+    const {plans,master,devices,policies,revision}=await this.state(actor);
     const [users,sources,compat,counts]=await Promise.all([
       this.db.user.findMany({where:{...(actor.role==='ADMIN'?{}:{id:actor.id}),status:'ACTIVE'},select:{id:true,username:true}}),
       listSources(this.db),compatibilityReport(this.db,this.crypto,devices),summaries(this.db,devices.map(d=>d.id))
@@ -115,7 +132,9 @@ export class RoutingService {
     const bases = [master, ...plans.filter(p=>isBase(p) && p.id!==DEFAULT_BASE)].map(p=>({
       id:p.id, name:p.name, rules:publicRules(p), fallback:p.fallback,
     }));
-    return {revision,actorId:actor.id,bases,users,sources,devices:links,airports:[...airports],regions:[...regions],
+    const catalog=policies.map(asPolicy);
+    const managed=catalog.map(g=>({...g,usage:ruleUsers(g.name,plans,catalog)}));
+    return {managed,revision,actorId:actor.id,bases,users,sources,devices:links,airports:[...airports],regions:[...regions],
       common:publicRules(master),fallback:master.fallback,plans:plans.filter(p=>p.userId).map(p=>({
         network:optionsOf(p),id:p.id,baseId:p.baseId??DEFAULT_BASE,name:p.name,userId:p.userId,username:p.user?.username,order:p.groupOrder||[],rules:publicRules(p),fallback:p.fallback
       }))};
@@ -136,9 +155,12 @@ export class RoutingService {
     return this.baseline;
   }
 
-  private async compile(master:RoutingPlan,plan?:RoutingPlan,strict=true){
+  private async compile(master:RoutingPlan,plan?:RoutingPlan,strict=true,provided?:ManagedPolicy[]){
     const refs=idsOf([...rulesOf(master),...rulesOf(plan)]);
-    return {...compilePlan(master,plan,await readSources(this.db,refs),strict),baseline:await this.library()};
+    const visible={OR:[{ownerId:null},{ownerId:plan?.userId??null}]};
+    const catalog=provided?provided.filter(g=>!g.ownerId||g.ownerId===plan?.userId):
+      (await this.db.managedPolicyGroup.findMany({where:visible})).map(asPolicy);
+    return {...compilePlan(master,plan,await readSources(this.db,refs),strict),catalog,baseline:await this.library()};
   }
 
   async current(profile:Profile) {
@@ -179,6 +201,66 @@ export class RoutingService {
 
   private renderForPreview(d:Profile,output:Output){
     return render(d,this.crypto.decrypt(d.templateCiphertext),output);
+  }
+
+  async changePolicy(actor:AuthUser, body:any, remove=false){
+    const {plans,devices,policies,master}=await this.editable(actor,body);
+    const admin=actor.role===UserRole.ADMIN;
+    const id=body.group?.id;
+    const old=id?policies.find(g=>g.id===id):undefined;
+    if((id&&!old)||(remove&&!old))throw new NotFoundException('策略组不存在');
+    const ownerId=old?old.ownerId:(admin?null:actor.id);
+    if(ownerId===null?!admin:ownerId!==actor.id)throw new ForbiddenException('只有管理员可维护公共组，个人组仅本人可改');
+    const known=policies.map(asPolicy);
+    if(!old&&body.group?.ownerId!==undefined&&body.group.ownerId!==ownerId)throw new ForbiddenException("无权为其他账户创建策略组");
+    const {id: ignoredId,ownerId: ignoredOwner,usage: ignoredUsage,template: ignoredTemplate,...config}=body.group??{};
+    const g=remove?asPolicy(old!):parseManagedPolicy(config);
+    g.id=old?.id??randomUUID();
+    g.ownerId=ownerId;
+    if(old&&old.name!==g.name)reject('使用中的策略组不允许改名，请复制后重新引用');
+    if(!old&&known.some(x=>x.name===g.name))reject('已有同名策略组');
+    const eligible=devices.filter(d=>!ownerId||d.userId===ownerId);
+    const catalog=eligible.map(d=>this.inspect(d));
+    if(['DIRECT','REJECT','PROXY'].includes(g.name.toUpperCase())||g.name.startsWith('SM-')||catalog.some(m=>m.nodes.includes(g.name)))reject('策略组名与保留名称或节点冲突');
+    const inTemplate=catalog.some(m=>Object.hasOwn(m.groupInfo,g.name));
+    g.template=old?Boolean(asPolicy(old).template):inTemplate;
+    if(!admin&&inTemplate)throw new ForbiddenException('请复制公共组并使用新名称');
+    if(!old&&inTemplate&&!body.group.template)reject('该名称已被模板使用，请从公共组列表编辑');
+    if(!remove && !old && inTemplate && ownerId===null && !catalog.every(c=>Object.hasOwn(c.groupInfo,g.name)))reject('并非所有模板都包含此组，请新建独立策略组');
+    const others=known.filter(x=>x.id!==g.id);
+    if(remove&&!g.template&&ruleUsers(g.name,plans,others).length)reject('请先解除规则或其他策略组对它的引用');
+    const next=remove?others:[...others,g];
+    const owners=new Set([ownerId,...next.map(x=>x.ownerId)]);
+    for(const owner of owners)validatePolicyGraph(next.filter(x=>!x.ownerId||x.ownerId===owner));
+    if(!remove){
+      if(g.via&&['DIRECT','REJECT'].includes(g.via))reject('请选择节点或组作为前置代理');
+      if(g.airports.some(name=>!catalog.some(c=>Object.hasOwn(c.groupInfo,name))))reject('找不到所选机场组');
+      if(g.regions.some(name=>!catalog.some(c=>c.nodeInfo.some(n=>n.region===name))))reject('找不到所选地区');
+      const names=new Set(next.filter(x=>!x.ownerId||x.ownerId===ownerId).map(x=>x.name));
+      const isNode=(name:string)=>catalog.some(c=>c.nodes.includes(name));
+      const isGroup=(name:string)=>names.has(name)||catalog.some(c=>Object.hasOwn(c.groupInfo,name));
+      if(g.refs.some(x=>!isGroup(x))||g.members.some(x=>!isNode(x)&&!['DIRECT','REJECT'].includes(x)))reject('成员不存在或无权使用');
+      if(g.via&&!isNode(g.via)&&!isGroup(g.via))reject('前置线路不存在');
+      if(g.backup&&!isGroup(g.backup))reject('备用策略组不存在');
+      if(eligible.some(d=>Array.isArray(d.sourceGroups)&&d.sourceGroups.some(x=>x&&typeof x==='object'&&!Array.isArray(x)&&x.group===g.name)))reject('机场同步来源组不能直接编辑，请复制为新组');
+    }
+    // Rehearse all affected existing links before committing any group change.
+    for(const d of eligible){
+      const plan=plans.find(p=>p.id===d.planId);
+      const base=plan?findBase(plans,plan.baseId??DEFAULT_BASE):master;
+      const output=await this.compile(base,plan,false,next);
+      const uses=output.rows.some(r=>r.policy===g.name)||output.fallback===g.name;
+      if(!uses&&!inTemplate&&!known.some(x=>dependencies(x).includes(g.name)))continue;
+      this.renderForPreview(d,output);
+    }
+    await this.db.$transaction(async tx=>{
+      const rows=await tx.managedPolicyGroup.findMany({where:admin?{}:{OR:[{ownerId:null},{ownerId:actor.id}]},orderBy:{id:'asc'},select:{id:true,version:true}});
+      if(JSON.stringify(rows)!==JSON.stringify(policies.map(({id,version})=>({id,version}))))throw new ConflictException('策略组已更新，请刷新');
+      if(remove)await tx.managedPolicyGroup.delete({where:{id:g.id}});
+      else if(old)await tx.managedPolicyGroup.update({where:{id:g.id},data:{config:json(g),version:{increment:1}}});
+      else await tx.managedPolicyGroup.create({data:{id:g.id,name:g.name,ownerId,config:json(g)}});
+    });
+    return this.workspace(actor);
   }
 
   async createBase(actor:AuthUser,body:any){
@@ -226,7 +308,7 @@ export class RoutingService {
   }
 
   async save(actor:AuthUser,id:string,body:any,restore=false){
-    const {plans,devices}=await this.editable(actor,body);
+    const {plans,devices,policies}=await this.editable(actor,body);
     const plan=plans.find(p=>p.id===id);
     if(!plan) throw new NotFoundException('无权使用该方案');
     const history=plan.history as unknown as Version[];
@@ -245,6 +327,10 @@ export class RoutingService {
       if(!restore && invalid)reject('新基础规则与现有覆盖不兼容，请先恢复相关节点组的继承或选择同源副本');
     }
     const rules=old?.rules ?? await parseEdits(this.db,body.rules,rulesOf(plan),common?[]:rulesOf(master));
+    if(common){
+      const personal=new Set(policies.filter(g=>g.ownerId).map(g=>g.name));
+      if(rules.some(r=>r.action?.policy&&personal.has(r.action.policy))||personal.has(old?old.fallback:body.fallback))reject('基础规则不能引用个人策略组');
+    }
     const fallback=old?old.fallback:body.fallback?safeLabel(body.fallback,128):null;
     const name=safeLabel(old?.name??body.name??plan.name);
     if(plans.some(p=>p.userId===plan.userId&&p.id!==id&&p.name===name))reject(common?'基础规则名称重复':'该用户已有同名方案');

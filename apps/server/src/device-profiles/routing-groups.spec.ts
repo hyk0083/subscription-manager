@@ -77,10 +77,10 @@ describe.each([DeviceClient.SURGE_MAC, DeviceClient.SURGE_IOS])(
       expect(result).toContain("password=secret");
     });
 
-    it("rejects load balancing instead of degrading it", () => {
-      expect(() => applyGroups(client, surgeTemplate, [{
+    it("supports native Surge load balancing", () => {
+      expect(applyGroups(client, surgeTemplate, [{
         name: "SM-均衡", action: { type: "load-balance", members: ["HK-A"] },
-      }])).toThrow(/Surge/);
+      }])).toContain("SM-均衡 = load-balance, HK-A");
     });
   },
 );

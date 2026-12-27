@@ -22,6 +22,12 @@ export class RoutingController {
   }
   @Put('common') @Roles(UserRole.ADMIN)
   common(@Req() req: RequestWithUser,@Body() body:any) { return this.routing.save(req.user!,'master',body); }
+  @Put('policies') savePolicy(@Req() req:RequestWithUser,@Body() body:any){
+    return this.routing.changePolicy(req.user!,body);
+  }
+  @Delete('policies') removePolicy(@Req() req:RequestWithUser,@Body() body:any){
+    return this.routing.changePolicy(req.user!,body,true);
+  }
   @Post('bases') @Roles(UserRole.ADMIN)
   createBase(@Req() req: RequestWithUser, @Body() body:any) {
     return this.routing.createBase(req.user!,body);

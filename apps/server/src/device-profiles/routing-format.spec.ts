@@ -110,6 +110,18 @@ it("rejects unknown policies, fallback injection, unsafe managed URLs and malfor
     .toThrow(BadRequestException);
 });
 
+it("renders client-specific special match names and rejects unsupported matches", () => {
+  const surgeRule = renderRouting(DeviceClient.SURGE_MAC, surge,
+    ["DST-PORT,443,DIRECT", "NETWORK,UDP,DIRECT", "SRC-IP-CIDR,192.0.2.0/24,DIRECT"], null);
+  expect(surgeRule).toContain("DEST-PORT,443,DIRECT");
+  expect(surgeRule).toContain("PROTOCOL,UDP,DIRECT");
+  expect(surgeRule).toContain("SRC-IP,192.0.2.0/24,DIRECT");
+  expect(() => renderRouting(DeviceClient.SURGE_IOS, surge,
+    ["DOMAIN-REGEX,^api[0-9]+[.]example[.]com$,DIRECT"], null)).toThrow(/Surge/);
+  expect(() => renderRouting(DeviceClient.SHADOWROCKET, yamlBlock,
+    ["IP-ASN,13335,DIRECT,no-resolve"], null)).toThrow(/Shadowrocket/);
+});
+
 it('inserts at the actual top-level rules key, not dns.respect-rules',()=>{
   const template = 'dns:\n  respect-rules: false\nrules:\n  - MATCH,DIRECT\n';
   const result = parse(renderRouting(DeviceClient.OPENCLASH,template,['DOMAIN-SUFFIX,example.com,DIRECT'],null));

@@ -73,6 +73,7 @@ enum RuleSetKind {
 }
 
 model User {
+  managedPolicies ManagedPolicyGroup[]
   id                      String                   @id @default(cuid())
   username                String                   @unique
   passwordHash            String
@@ -426,4 +427,14 @@ model DeviceDownload {
   rules     Int?
 
   @@index([deviceId, createdAt])
+}
+
+model ManagedPolicyGroup {
+  id String @id @default(cuid())
+  ownerId String?
+  owner User? @relation(fields:[ownerId], references:[id], onDelete:Cascade)
+  name String
+  config Json
+  version Int @default(1)
+  @@unique([ownerId,name])
 }

@@ -1,3 +1,5 @@
+import {PolicyManager, PolicyDialog, policyChoices} from "./PolicyManager";
+import type {ManagedPolicy,PolicyProps} from "./managed-policy";
 import { MigrationAssistant } from "./MigrationAssistant";
 import { savePlanImport } from "./save-plan-import";
 import { useEffect, useState, useMemo, type ReactNode } from "react";
@@ -11,7 +13,7 @@ import "./routing.css";
 type Props = {isAdmin:boolean; request:RequestFn; onChanged:()=>void; legacy?:ReactNode; renderSettings?:(id:string,done:()=>void,plan:{id:string;userId:string})=>ReactNode};
 type HistoryItem={id:string;createdAt:string;count:number};
 type Group={id:string; value:Override; base?:Rule; name:string;enabled:boolean;action:Action;state:string;size:number};
-type Tab="groups"|"links"|"settings";
+type Tab="groups"|"policies"|"links"|"settings";
 const uid=()=>globalThis.crypto?.randomUUID?.() || "local-"+Date.now().toString(36)+"-"+Math.random().toString(36).slice(2);
 const methods:Record<string,string>={DIRECT:"直接连接", REJECT:"拦截请求",select:"手动选择",fallback:"故障转移","url-test":"自动测速","load-balance":"负载均衡",policy:"指定策略"};
 const groupIcons:[RegExp,typeof GoogleOutlined,string][]=[
@@ -82,6 +84,7 @@ export function RoutingPage({request,isAdmin,onChanged,legacy}:Props){
  const [w,setW]=useState<Workspace>();
  const [selected,setSelected]=useState("");
  const [tab,setTab]=useState<Tab>("groups");
+ const [inspected,setInspected]=useState<ManagedPolicy>();
  const [editing,setEditing]=useState<Group>();
  const [query,setQuery]=useState(""),[filter,setFilter]=useState("all");
  const [error,setError]=useState(""),[saving,setSaving]=useState(false);
@@ -137,7 +140,7 @@ export function RoutingPage({request,isAdmin,onChanged,legacy}:Props){
    return save(replaced);
  }
  const reset=(id:string)=>save(own.filter(r=>r.id!==id),"已恢复基础规则设置");
- const launch=(g?:Group)=>{setError("");setEditing(g??{id:"new",value:{id:uid(),enabled:true},name:"新建节点组",action:{type:"select"},size:0,enabled:true,state:"新增"});window.scrollTo(0,0)};
+ const launch=(g?:Group)=>{setError("");setEditing(g??{id:"new",value:{id:uid(),enabled:true},name:"新建分流规则",action:{type:"policy"},size:0,enabled:true,state:"新增"});window.scrollTo(0,0)};
  const toggle=(g:Group,on:boolean)=>{
    const value={...g.value,enabled:on} as Override;
    if(g.base?.enabled===on)delete value.enabled;
@@ -145,17 +148,17 @@ export function RoutingPage({request,isAdmin,onChanged,legacy}:Props){
  };
  const move=(i:number,diff:number)=>{
    const arr=groups.map(g=>g.id);[arr[i],arr[i+diff]]=[arr[i+diff],arr[i]];
-   if(master)void save(arr.map(id=>base!.rules.find(r=>r.id===id)!),"已调整节点组顺序");
-   else void save(own,"已调整节点组顺序",{order:arr});
+   if(master)void save(arr.map(id=>base!.rules.find(r=>r.id===id)!),"已调整分流规则顺序");
+   else void save(own,"已调整分流规则顺序",{order:arr});
  };
- const remove=(g:Group)=>confirm.confirm({title:"删除节点组「"+g.name+"」？",content:master?"此操作将影响继承它的子规则。":"仅移除当前规则下的节点组。",okText:"删除",cancelText:"取消",okButtonProps:{danger:true},onOk:()=>save(own.filter(x=>x.id!==g.id),"已删除节点组")});
+ const remove=(g:Group)=>confirm.confirm({title:"删除分流规则「"+g.name+"」？",content:master?"此操作将影响继承它的子规则。":"仅移除当前规则下的分流规则。",okText:"删除",cancelText:"取消",okButtonProps:{danger:true},onOk:()=>save(own.filter(x=>x.id!==g.id),"已删除分流规则")});
  const showHistory=async()=>{try{setHistory(await request<HistoryItem[]>("/routing/history?planId="+encodeURIComponent(selected)))}catch(e){message.error((e as Error).message)}};
  const create=()=>{if(!newName.trim())return message.error("请填写规则名称");
    if(!owner)return message.error("请选择所属用户");
    if(!newBaseId)return message.error("请选择继承的基础规则");
    void change("/plans","POST",{name:newName.trim(),userId:owner,baseId:newBaseId},next=>{
      const created=next.plans.find(p=>!w.plans.some(s=>s.id===p.id));
-     setShowNew(false);persistCollapsed(new Set([...collapsed].filter(id=>id!==newBaseId)));open(created?.id);message.success("已创建，节点组默认继承所选基础规则");
+     setShowNew(false);persistCollapsed(new Set([...collapsed].filter(id=>id!==newBaseId)));open(created?.id);message.success("已创建，分流规则默认继承所选基础规则");
    })};
  const createBase=()=>{if(!newBaseName.trim())return message.error("请填写基础规则名称");
    void change("/bases","POST",{name:newBaseName.trim(),...(copyFrom?{copyFrom}:{})},next=>{
@@ -186,7 +189,23 @@ export function RoutingPage({request,isAdmin,onChanged,legacy}:Props){
    setNewBaseId(baseId);setNewName("");setShowNew(true);
  };
  const title=plan?.name||base?.name||"基础规则";
- const policies=[...new Set(["DIRECT","REJECT",...(devices[0]?.policies||[]).filter(n=>devices.every(d=>d.policies.includes(n)))])];
+ const mutatePolicy=async(group:ManagedPolicy,method:"PUT"|"DELETE")=>{
+   const next=await request<Workspace>("/routing/policies",{method,headers:{"Content-Type":"application/json"},body:JSON.stringify({group,revision:w.revision})});
+   setW(next);setError("");onChanged();
+ };
+ const policyProps:PolicyProps={
+   workspace:w,devices,plan,isAdmin,
+   refresh:async()=>{
+     const next=await request<Workspace>("/routing");
+     const before=plan||selectedBase;
+     const after=[...next.bases,...next.plans].find(p=>p.id===selected);
+     if(editing&&JSON.stringify(before?.rules)!==JSON.stringify(after?.rules))throw new Error("规则内容已在其他页面修改，请退出编辑后刷新");
+     setW(next);message.success("已刷新策略组及可选节点");
+   },
+   savePolicy:g=>mutatePolicy(g,"PUT"),removePolicy:g=>mutatePolicy(g,"DELETE")
+ };
+ const availableGroups=policyChoices(policyProps);
+ const policies=[...new Set(["DIRECT","REJECT",...availableGroups.map(g=>g.name),...(devices[0]?.policies||[]).filter(n=>devices.every(d=>d.policies.includes(n)))])];
  const previewLink=async(id:string)=>{
    setLoading(true);try{setPreview(await request<Preview>("/routing/preview/"+id))}catch(e){message.error((e as Error).message)}finally{setLoading(false)}
  };
@@ -198,13 +217,14 @@ export function RoutingPage({request,isAdmin,onChanged,legacy}:Props){
    <div className="rp-heading">
      <div className="rp-title">{selected&&<Button icon={<ArrowLeftOutlined/>} aria-label="返回上一级" onClick={back}/>}
        <div><h1>{editing?.name||(!selected?"规则管理":title)}</h1>
-       <p>{!selected?"按基础规则分组。点击箭头展开子规则，点击名称维护节点组。":editing?title+" · "+(editing.base?"继承自 "+base?.name+" / "+editing.base.name:master?"基础规则":"自定义节点组"):master?"当前基础规则及其子规则的公共设置":plan?.username+" · 继承自 "+base?.name+" · "+groups.length+" 个节点组"}</p></div>
+       <p>{!selected?"按基础规则分组。点击箭头展开子规则，点击名称维护分流规则。":editing?title+" · "+(editing.base?"继承自 "+base?.name+" / "+editing.base.name:master?"基础规则":"自定义分流规则"):master?"当前基础规则及其子规则的公共设置":plan?.username+" · 继承自 "+base?.name+" · "+groups.length+" 条分流规则"}</p></div>
      </div>
      <SpaceBox>
        {!selected&&<>{isAdmin&&<Button icon={<PlusOutlined/>} onClick={()=>{setNewBaseName("");setCopyFrom(undefined);setShowNewBase(true)}}>新建基础规则</Button>}<Button type="primary" icon={<PlusOutlined/>} onClick={()=>newChild(w.bases[0].id)}>新建子规则</Button></>}
+       {selected&&!editing&&tab==="groups"&&<Button icon={<ReloadOutlined/>} onClick={()=>void policyProps.refresh().catch(e=>message.error(e.message))}>刷新策略组</Button>}
        {plan&&!editing&&(tab==="groups"||tab==="links")&&<Button onClick={()=>setImporting(true)}>导入分流规则</Button>}
-       {selected&&!editing&&tab==="groups"&&!readOnly&&<Button type="primary" icon={<PlusOutlined/>} onClick={()=>launch()}>新建节点组</Button>}
-       {editing?.base&&editing.state!=="继承"&&<Button icon={<ReloadOutlined/>} onClick={()=>{if(window.confirm("恢复这个节点组的基础规则设置，放弃本组的个人修改？"))void reset(editing.id)}} disabled={saving}>恢复继承</Button>}
+       {selected&&!editing&&tab==="groups"&&!readOnly&&<Button type="primary" icon={<PlusOutlined/>} onClick={()=>launch()}>新建分流规则</Button>}
+       {editing?.base&&editing.state!=="继承"&&<Button icon={<ReloadOutlined/>} onClick={()=>{if(window.confirm("恢复这个分流规则的基础规则设置，放弃本组的个人修改？"))void reset(editing.id)}} disabled={saving}>恢复继承</Button>}
      </SpaceBox>
    </div>
    {error&&<Alert type="error" message={error} showIcon className="rp-alert" closable onClose={()=>setError("")}/>}
@@ -219,7 +239,7 @@ export function RoutingPage({request,isAdmin,onChanged,legacy}:Props){
         <Select aria-label="筛选规则" value={filter} onChange={setFilter} options={[{value:"all",label:"全部规则"},{value:"base",label:"仅基础规则"},{value:"child",label:"含子规则"}]}/>
       </SpaceBox>
     </div>
-    <div className="rp-scroll"><table className="rp-table rp-plans"><thead><tr><th>规则名称</th><th>所属用户</th><th>继承自</th><th>节点组</th><th>订阅链接</th><th>操作</th></tr></thead>
+    <div className="rp-scroll"><table className="rp-table rp-plans"><thead><tr><th>规则名称</th><th>所属用户</th><th>继承自</th><th>分流规则</th><th>订阅链接</th><th>操作</th></tr></thead>
     <tbody>{matchingBases.flatMap(({base:baseRow,children})=>{
       const expanded=Boolean(q)||!collapsed.has(baseRow.id),childRows=expanded&&filter!=="base"?children:[];
       const baseChildren=w.plans.filter(item=>item.baseId===baseRow.id);
@@ -252,33 +272,39 @@ export function RoutingPage({request,isAdmin,onChanged,legacy}:Props){
          }}}><Button type="text" aria-label={baseRow.name+" 更多操作"} icon={<MoreOutlined/>}/></Dropdown>
        </SpaceBox></td></tr>];
       return rows.concat(childRows.map((child,i)=>{const links=w.devices.filter(device=>device.planId===child.id);return <tr key={child.id} className={i===childRows.length-1?"rp-end":""} onClick={()=>open(child.id)} tabIndex={0} onKeyDown={rowKeyHandler(()=>open(child.id))}>
-       <td><div className="rp-entry rp-indent"><Tile plan name={child.name}/><div><button>{child.name}</button><small>{child.rules.length} 个自定义节点组</small></div></div></td>
+       <td><div className="rp-entry rp-indent"><Tile plan name={child.name}/><div><button>{child.name}</button><small>{child.rules.length} 条自定义分流规则</small></div></div></td>
        <td><span className="rp-owner">{child.username.slice(0,1).toUpperCase()}</span>{child.username}</td><td>{baseRow.name}</td><td>{rowsOf(baseRow,child).length} 个</td>
        <td><button className="rp-link" onClick={event=>{event.stopPropagation();open(child.id,"links")}}><LinkOutlined/> {links.length} 条</button></td>
        <td><button className="rp-link" onClick={event=>{event.stopPropagation();open(child.id,"links")}}>订阅链接<RightOutlined/></button></td></tr>}));
     })}</tbody></table></div>{!matchingBases.length&&<Empty description="没有找到匹配的规则"/>}<div className="rp-caption">{w.bases.length} 套基础规则 · {w.plans.length} 条子规则</div>
    </section>:editing?
-   <RuleEditor key={editing.id} open isMaster={master} readOnly={readOnly} busy={saving} value={editing.value} base={editing.base}
+   <RuleEditor policyProps={policyProps} key={editing.id} open isMaster={master} readOnly={readOnly} busy={saving} value={editing.value} base={editing.base}
      peers={own.filter(r=>r.id!==editing.id).map(r=>({...r,name:r.name||base?.rules.find(c=>c.id===r.id)?.name}))} workspace={{...w,common:base?.rules||[],fallback:base?.fallback??null}} devices={devices} request={request} onDirty={setDirty} onClose={back} onSave={rule=>void updateGroup(rule)} />
    :<>
-    <Tabs activeKey={tab} onChange={k=>{clear();setTab(k as Tab)}} items={[{key:"groups",label:"节点组"},...(!master?[{key:"links",label:"订阅链接"}]:[]),{key:"settings",label:"基础设置"}]}/>
+    <Tabs activeKey={tab} onChange={k=>{clear();setTab(k as Tab)}} items={[{key:"groups",label:"分流规则"},{key:"policies",label:"策略组"},...(!master?[{key:"links",label:"订阅链接"}]:[]),{key:"settings",label:"基础设置"}]}/>
+    {tab==="policies"&&<PolicyManager {...policyProps}/>}
     {tab==="groups"&&<>
-     {readOnly&&<Alert className="rp-alert" showIcon type="info" message="基础规则只读。请在自己的子规则中修改继承的节点组。"/>}
+     {readOnly&&<Alert className="rp-alert" showIcon type="info" message="基础规则只读。请在自己的子规则中修改继承的分流规则。"/>}
      <section className="rp-panel">
-       <div className="rp-tools"><h2>节点组列表 <span>{groups.length}</span></h2><SpaceBox><Input value={query} allowClear prefix={<SearchOutlined/>} onChange={e=>setQuery(e.target.value)} placeholder="搜索节点组或域名"/>
-       {!master&&<Select aria-label="节点组状态" value={filter} onChange={setFilter} options={["全部状态","继承","已修改","新增","已停用"].map((v,i)=>({value:i?v:"all",label:v}))}/>}</SpaceBox></div>
-       <div className="rp-scroll"><table className="rp-table"><thead><tr>{["节点组名称","代理方式","匹配条目","节点","状态","启用","操作"].map(n=><th key={n}>{n}</th>)}</tr></thead>
+       <div className="rp-tools"><h2>分流规则 <span>{groups.length}</span></h2><SpaceBox><Input value={query} allowClear prefix={<SearchOutlined/>} onChange={e=>setQuery(e.target.value)} placeholder="搜索规则或匹配内容"/>
+       {!master&&<Select aria-label="规则状态" value={filter} onChange={setFilter} options={["全部状态","继承","已修改","新增","已停用"].map((v,i)=>({value:i?v:"all",label:v}))}/>}</SpaceBox></div>
+       <div className="rp-scroll"><table className="rp-table"><thead><tr>{["规则名称","处理方式","匹配条目","目标策略","状态","启用","操作"].map(n=><th key={n}>{n}</th>)}</tr></thead>
        <tbody>{groups.filter(matches).map(g=>{
         const s=groupStats(g,devices),i=groups.indexOf(g);
-        return <tr key={g.id} onClick={()=>launch(g)} tabIndex={0} onKeyDown={rowKeyHandler(()=>launch(g))}>
-        <td><div className="rp-entry"><Tile name={g.name}/><button>{g.name}</button></div></td><td>{s.method}</td><td>{g.size}</td><td>{s.count}</td>
+        const target=g.action.type==="policy"?availableGroups.find(t=>t.name===g.action.policy):undefined;
+        const fixed=s.method==="指定节点"?g.action.members?.[0]:g.action.type==="policy"&&!target?g.action.policy:undefined;
+        return <tr key={g.id} onClick={()=>launch(g)} tabIndex={0} onKeyDown={e=>{if(e.target===e.currentTarget)rowKeyHandler(()=>launch(g))(e)}}>
+        <td><div className="rp-entry"><Tile name={g.name}/><button>{g.name}</button></div></td><td>{target?"指定策略组":fixed?"指定节点":s.method}</td><td>{g.size}</td><td>{target?<Button className="rp-target" size="small" type="text" onClick={e=>{e.stopPropagation();setInspected(target)}}>
+          <Tag color={target.ownerId?"purple":"blue"}>{target.ownerId?(target.ownerId===w.actorId?"我的组":"个人组"):"公共组"}</Tag>{target.name}
+          {target.ownerId===w.actorId||(!target.ownerId&&isAdmin)?<SettingOutlined/>:<EyeOutlined/>}
+        </Button>:fixed||(["DIRECT","REJECT"].includes(g.action.type)?g.action.type:"规则内策略 · "+s.count+" 个节点")}</td>
         <td><Tag color={g.state==="已修改"?"blue":g.state==="新增"?"green":undefined}>{g.state}</Tag></td>
         <td onClick={e=>e.stopPropagation()}><Switch size="small" aria-label={g.name+" 启用"} checked={g.enabled} disabled={readOnly||saving} onChange={v=>toggle(g,v)}/></td>
         <td onClick={e=>e.stopPropagation()}><SpaceBox><Button type="link" onClick={()=>launch(g)}>{readOnly?"查看":"编辑"}</Button>{!readOnly&&<Dropdown trigger={["click"]} menu={{onClick:({key})=>{
           if(key==="up")move(i,-1);if(key==="down")move(i,1);if(key==="restore")void reset(g.id);if(key==="delete")void remove(g);
-        },items:[{key:"up",label:"上移",disabled:i===0||!!query||filter!=="all"},{key:"down",label:"下移",disabled:i===groups.length-1||!!query||filter!=="all"},g.base?{key:"restore",label:"恢复继承",disabled:g.state==="继承"}:{key:"delete",label:"删除节点组",danger:true}]}}><Button type="text" aria-label={g.name+" 更多操作"} icon={<MoreOutlined/>}/></Dropdown>}</SpaceBox></td></tr>
+        },items:[{key:"up",label:"上移",disabled:i===0||!!query||filter!=="all"},{key:"down",label:"下移",disabled:i===groups.length-1||!!query||filter!=="all"},g.base?{key:"restore",label:"恢复继承",disabled:g.state==="继承"}:{key:"delete",label:"删除分流规则",danger:true}]}}><Button type="text" aria-label={g.name+" 更多操作"} icon={<MoreOutlined/>}/></Dropdown>}</SpaceBox></td></tr>
        })}</tbody></table></div>
-       {!groups.some(matches)&&<Empty description="没有匹配的节点组"/>}
+       {!groups.some(matches)&&<Empty description="没有匹配的分流规则"/>}
        <div className="rp-caption">默认兜底 · {plan?.fallback||base?.fallback||devices[0]?.fallback||"沿用客户端设置"}　<button className="rp-link" onClick={()=>setTab("settings")}>基础设置</button></div>
      </section>
     </>}
@@ -301,6 +327,7 @@ export function RoutingPage({request,isAdmin,onChanged,legacy}:Props){
       {preview&&<><Input.Search placeholder="搜索域名或策略" value={lookup} onChange={e=>setLookup(e.target.value)}/><Table size="small" rowKey={(_,i)=>String(i)} pagination={{pageSize:15}} dataSource={preview.rows.filter(r=>(r.domain+' '+r.policy).toLowerCase().includes(lookup.toLowerCase()))} columns={[{title:"条件",render:(_,r)=>r.match+" · "+r.domain},{title:"策略",dataIndex:"policy"},{title:"来源",dataIndex:"origin"}]}/></>}</>}
     </section>}
    </>}
+   {inspected&&<PolicyDialog {...policyProps} group={inspected} onClose={()=>setInspected(undefined)}/>}
    {importing&&plan&&<MigrationAssistant key={plan.id} workspace={w} plan={plan} client={null}
      close={()=>setImporting(false)} generate={async()=>{}}
      save={async rules=>{const next=await savePlanImport(request,w,plan,rules,"");setW(next);setError("");onChanged()}}/>}
@@ -315,7 +342,7 @@ export function RoutingPage({request,isAdmin,onChanged,legacy}:Props){
      <label>初始内容<Select allowClear placeholder="空白基础规则" value={copyFrom} onChange={setCopyFrom} options={w.bases.map(item=>({value:item.id,label:"复制 · "+item.name}))}/></label>
      <p>可以从空白开始，也可以复制现有基础规则后独立维护。</p></div>
    </Modal>
-   <Modal title="规则版本" open={!!history} footer={null} onCancel={()=>setHistory(undefined)}><List dataSource={history||[]} renderItem={v=><List.Item actions={[<Button key="restore" onClick={()=>void change("/restore","POST",{id:v.id,planId:selected},()=>{setHistory(undefined);message.success("已恢复")})}>恢复</Button>]}>{date(v.createdAt)} · {v.count} 个节点组</List.Item>}/></Modal>
+   <Modal title="规则版本" open={!!history} footer={null} onCancel={()=>setHistory(undefined)}><List dataSource={history||[]} renderItem={v=><List.Item actions={[<Button key="restore" onClick={()=>void change("/restore","POST",{id:v.id,planId:selected},()=>{setHistory(undefined);message.success("已恢复")})}>恢复</Button>]}>{date(v.createdAt)} · {v.count} 条分流规则</List.Item>}/></Modal>
    <Modal title="外部规则库与兼容工具" open={showTools} onCancel={()=>setShowTools(false)} footer={null} width="90%" destroyOnHidden>{showTools&&legacy}</Modal>
  </div>
 }

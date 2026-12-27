@@ -1,6 +1,7 @@
 import { BadRequestException } from "@nestjs/common";
 import { DeviceClient } from "@prisma/client";
 import { parse, stringify } from "yaml";
+import { mapRuleLine } from "./routing-match";
 
 export type TemplateRouting = {
   policies: string[];
@@ -127,7 +128,8 @@ const validateRouting = (routing: TemplateRouting, lines: string[], fallback: st
     if (parts.length < 2 || fallbackRule.test(value)) fail("编译规则不能包含兜底规则");
     const suffix = parts[parts.length - 1].trim().toLowerCase();
     const policyIndex = suffix === "no-resolve" ? parts.length - 2 : parts.length - 1;
-    if (policyIndex < 1 || !targets.has(parts[policyIndex].trim()))
+    const policy = parts[policyIndex]?.replace(/\s+#!(?:MACOS|IOS|TVOS)-ONLY\s*$/i, "").trim();
+    if (policyIndex < 1 || !policy || !targets.has(policy))
       fail("编译规则引用了不存在的策略");
     return value;
   });
@@ -168,7 +170,7 @@ export const renderRouting = (
   managedUrl?: string,
 ) => {
   const routing = inspectTemplate(client, template);
-  const next = validateRouting(routing, inputLines, inputFallback);
+  const next = validateRouting(routing, inputLines.map(line => mapRuleLine(client, line)), inputFallback);
   if (yamlClients.has(client)) {
     if (!next.lines.length && next.fallback === null) return template;
     if (next.fallback === null) {

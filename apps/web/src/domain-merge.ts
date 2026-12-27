@@ -61,6 +61,8 @@ export function prepareDomains(workspace: Workspace, plan: Plan, entries: Domain
   const assigned = workspace.devices.filter((device) => device.planId === plan.id);
   const devices = assigned.length ? assigned : workspace.devices.filter((device) => device.username === plan.username && device.enabled);
   const policies = new Set(common(devices, "policies"));
+  const managed = (workspace.managed || []).filter(g=>!g.ownerId || g.ownerId===plan.userId);
+  for(const group of managed)policies.add(group.name);
   const nodes = common(devices, "nodes");
   const targets: DomainTarget[] = [
     { key: "DIRECT", label: "直接连接", kind: "内置策略", action: { type: "DIRECT" } },
@@ -79,10 +81,19 @@ export function prepareDomains(workspace: Workspace, plan: Plan, entries: Domain
   }
   for (const node of nodes) targets.push({ key: `node:${node}`, label: node, kind: "指定节点", action: { type: "select", members: [node] }, ruleId: singleNodeRules.get(node) });
 
+  for (const name of policies) {
+    if (["DIRECT","REJECT"].includes(name)) continue;
+    const present=rules.find(r=>r.action.type==="policy" && r.action.policy===name);
+    if(present) continue;
+    const personal=managed.find(g=>g.name===name)?.ownerId;
+    targets.push({key:"policy:"+name,label:(personal?"我的组 · ":"公共组 · ")+name,kind:"节点组",action:{type:"policy",policy:name}});
+  }
   const labelTargets = new Map<string, string>([["direct", "DIRECT"], ["reject", "REJECT"]]);
   for (const target of targets) if (!labelTargets.has(target.label.toLowerCase())) labelTargets.set(target.label.toLowerCase(), target.key);
   for (const rule of rules) if (rule.action.type === "policy" && rule.action.policy && policies.has(rule.action.policy) && !labelTargets.has(rule.action.policy.toLowerCase()))
     labelTargets.set(rule.action.policy.toLowerCase(), `rule:${rule.id}`);
+  for(const target of targets)if(target.key.startsWith("policy:") && target.action.policy && !labelTargets.has(target.action.policy.toLowerCase()))
+    labelTargets.set(target.action.policy.toLowerCase(),target.key);
   const existing = new Map<string, { key: string; action: Action; ruleId: string }>();
   for (const rule of rules) {
     const key = ["DIRECT", "REJECT"].includes(rule.action.type) ? rule.action.type : `rule:${rule.id}`;

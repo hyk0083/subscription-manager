@@ -49,6 +49,8 @@ describe("routing sources", () => {
     [{ match: "IP-CIDR6", domain: "2001:DB8::/32", noResolve: true }, { match: "IP-CIDR6", domain: "2001:db8::/32", noResolve: true }],
     [{ match: "GEOIP", domain: "cn" }, { match: "GEOIP", domain: "CN" }],
     [{ match: "GEOSITE", domain: "geolocation-!cn" }, { match: "GEOSITE", domain: "geolocation-!cn" }],
+    [{ match: "DOMAIN-KEYWORD", domain: "Google" }, { match: "DOMAIN-KEYWORD", domain: "google" }],
+    [{ match: "IP", domain: "192.0.2.8" }, { match: "IP-CIDR", domain: "192.0.2.8/32" }],
     [{ match: "PROCESS-NAME", domain: "Google Chrome Helper" }, { match: "PROCESS-NAME", domain: "Google Chrome Helper" }],
   ])("validates and normalizes %o", (input, output) => {
     expect(validateFlow(input)).toEqual(output);
