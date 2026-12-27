@@ -35,3 +35,59 @@ it("blocks invalid strategies before publishing",async()=>{
  }]})).rejects.toThrow();
  expect(db.routingPlan.updateMany).not.toHaveBeenCalled();
 });
+
+describe("independent routing bases",()=>{
+  const admin={...user,role:UserRole.ADMIN};
+  const custom={...master,id:"base-b",name:"Work base",fallback:"REJECT",rules:[
+    {id:"web",name:"Web",enabled:true,flows:[{match:"DOMAIN",domain:"work.example"}],refs:[],excluded:[],action:{type:"DIRECT"}},
+  ]};
+  const linked={...child,baseId:custom.id};
+  const existing={...master,name:"Default"};
+  const device={...profile,planId:linked.id};
+  function setup(){
+    const f=fixture();
+    f.db.routingPlan.findMany.mockResolvedValue([existing,custom,linked]);
+    f.db.deviceProfile.findMany.mockResolvedValue([device]);
+    const operations={
+      create:jest.fn(),deleteMany:jest.fn().mockResolvedValue({count:1}),
+      findFirst:jest.fn().mockResolvedValue({...linked,base:custom}),
+      findUnique:jest.fn().mockResolvedValue(existing),
+    };
+    Object.assign(f.db.routingPlan,operations);
+    return {...f,operations};
+  }
+  it("returns all bases but scopes children by user and carries the selected base",async()=>{
+    const {db,service}=setup();
+    const w=await service.workspace(user);
+    expect(w.bases.map(b=>b.id)).toEqual(["master","base-b"]);
+    expect(w.plans).toHaveLength(1);
+    expect(w.plans[0].baseId).toBe("base-b");
+    expect(db.routingPlan.findMany.mock.calls[0][0].where.OR).toEqual([{userId:null},{userId:"owner"}]);
+  });
+  it("uses the linked parent for downloads and the default for standalone links",async()=>{
+    const {service}=setup();
+    expect(await service.current(device as never)).toMatchObject({fallback:"REJECT",rows:[{domain:"work.example",policy:"DIRECT"}]});
+    expect(await service.current({...device,planId:null} as never)).toMatchObject({fallback:null,rows:[]});
+  });
+  it("restricts base operations and disallows copying from user rules",async()=>{
+    const {service,operations}=setup();
+    const {revision}=await service.workspace(admin);
+    await expect(service.createBase(user,{revision,name:"copy"})).rejects.toThrow(ForbiddenException);
+    await expect(service.removeBase(user,custom.id,{revision})).rejects.toThrow(ForbiddenException);
+    await expect(service.save(user,custom.id,{revision,rules:[]})).rejects.toThrow(ForbiddenException);
+    await expect(service.createBase(admin,{revision,name:"copy",copyFrom:linked.id})).rejects.toThrow();
+    await expect(service.createBase(admin,{revision,name:custom.name})).rejects.toThrow();
+    await expect(service.removeBase(admin,"master",{revision})).rejects.toThrow();
+    await expect(service.removeBase(admin,custom.id,{revision})).rejects.toThrow();
+    expect(operations.deleteMany).not.toHaveBeenCalled();
+    await service.createBase(admin,{revision,name:"copy",copyFrom:custom.id});
+    expect(operations.create).toHaveBeenCalledWith({data:{name:"copy",rules:custom.rules,fallback:"REJECT"}});
+  });
+  it("blocks switching to a base missing overridden groups",async()=>{
+    const {db,service}=setup();
+    db.routingPlan.findMany.mockResolvedValue([existing,custom,{...linked,rules:[{id:"web",enabled:false}]}]);
+    const {revision}=await service.workspace(user);
+    await expect(service.save(user,child.id,{revision,baseId:"master",rules:[]})).rejects.toThrow(/不兼容/);
+    expect(db.routingPlan.updateMany).not.toHaveBeenCalled();
+  });
+});

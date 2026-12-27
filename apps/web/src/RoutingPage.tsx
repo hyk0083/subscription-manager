@@ -1,7 +1,7 @@
 import { useEffect, useState, useMemo, type ReactNode } from "react";
 import { Alert, Button, Dropdown, Empty, Input, List, Modal, Select, Spin, Switch, Table, Tabs, Tag, Tooltip, message } from "antd";
 import { ApartmentOutlined, AppleFilled, ArrowLeftOutlined, ArrowDownOutlined, ArrowUpOutlined, CheckCircleFilled, CloudOutlined, CopyOutlined, DatabaseOutlined, DeleteOutlined, DesktopOutlined, EyeOutlined, GlobalOutlined, GoogleOutlined, HistoryOutlined, HomeOutlined, LinkOutlined, MobileOutlined, MoreOutlined, PlayCircleFilled, PlusOutlined, ReloadOutlined, RightOutlined, RobotOutlined, SearchOutlined, SendOutlined, SettingOutlined, SwapOutlined, ThunderboltFilled, YoutubeFilled } from "@ant-design/icons";
-import type { Action, Link, Override, Plan, Preview, RequestFn, Rule, Workspace } from "./routing-types";
+import type { Action, BasePlan, Link, Override, Plan, Preview, RequestFn, Rule, Workspace } from "./routing-types";
 import { RuleEditor } from "./RuleEditor";
 import { PlanLinks } from "./PlanLinks";
 import "./routing.css";
@@ -27,8 +27,8 @@ function Tile({name,plan=false,master=false}:{name:string;plan?:boolean;master?:
   }
   return <span className={'rp-icon rp-'+tint}><Icon/></span>;
 }
-function rowsOf(w:Workspace,plan?:Plan):Group[]{
-  const map=new Map(w.common.map(r=>[r.id,r]));
+function rowsOf(base:BasePlan,plan?:Plan):Group[]{
+  const map=new Map(base.rules.map(r=>[r.id,r]));
   const local=new Map(plan?.rules.map(r=>[r.id,r]));
   const ids=[...map.keys(),...[...local.keys()].filter(id=>!map.has(id))];
   const order=plan?.order||[];
@@ -41,7 +41,7 @@ function rowsOf(w:Workspace,plan?:Plan):Group[]{
     const refs=[...(base?.refs||[]),...(delta?.refs||[])];
     const size=flows.filter(x=>!except.has(x.domain.toLowerCase())).length+refs.reduce((n,r)=>n+Math.max(0,(r.count||0)-r.excluded.length),0);
     const enabled=delta?.enabled??base?.enabled??true;
-    const state=!plan?"总规则":!base?"新增":!delta?"继承":!enabled?"已停用":"已修改";
+    const state=!plan?"基础":!base?"新增":!delta?"继承":!enabled?"已停用":"已修改";
     return {id,value,base:plan?base:undefined,enabled,state,name:delta?.name||base?.name||"未命名",action:delta?.action||base?.action||{type:"DIRECT"},size};
   });
 }
@@ -64,8 +64,13 @@ function groupStats(g:Group,devices:Link[]){
   return {method:methods[type||a.type]||type||a.policy,count:!counts.length||high===0?"—":low===high?low:low+"–"+high};
 }
 const date=(s:string)=>new Date(s).toLocaleString("zh-CN",{hour12:false});
-const linkSet=(w:Workspace,plan:Plan|undefined)=> {
-  if(!plan)return w.devices;
+const linkSet=(w:Workspace,plan:Plan|undefined,base?:BasePlan)=> {
+  if(!plan&&base){
+    const childIds=new Set(w.plans.filter(p=>p.baseId===base.id).map(p=>p.id));
+    const scoped=w.devices.filter(d=>childIds.has(d.planId||"")||(base.id===w.bases[0]?.id&&!d.planId));
+    return scoped.length?scoped:w.devices.filter(device=>device.enabled);
+  }
+  if(!plan)return [];
   const assigned=w.devices.filter(d=>d.planId===plan.id);
   return assigned.length?assigned:w.devices.filter(d=>d.username===plan.username&&d.enabled);
 };
@@ -79,6 +84,10 @@ export function RoutingPage({request,isAdmin,onChanged,renderSettings,legacy}:Pr
  const [query,setQuery]=useState(""),[filter,setFilter]=useState("all");
  const [error,setError]=useState(""),[saving,setSaving]=useState(false);
  const [showNew,setShowNew]=useState(false),[owner,setOwner]=useState<string>(),[newName,setNewName]=useState("");
+ const [newBaseId,setNewBaseId]=useState<string>();
+ const [showNewBase,setShowNewBase]=useState(false),[newBaseName,setNewBaseName]=useState(""),[copyFrom,setCopyFrom]=useState<string>();
+ const [collapsed,setCollapsed]=useState<Set<string>>(new Set());
+ const [pendingBaseId,setPendingBaseId]=useState<string>();
  const [settingsId,setSettingsId]=useState<string>();
  const [history,setHistory]=useState<HistoryItem[]>();
  const [name,setName]=useState(""),[fallback,setFallback]=useState<string|null>(null);
@@ -91,15 +100,22 @@ export function RoutingPage({request,isAdmin,onChanged,renderSettings,legacy}:Pr
    return ()=>window.removeEventListener("beforeunload",prevent)
  },[dirty]);
  const [confirm,holder]=Modal.useModal();
- const plan=w?.plans.find(p=>p.id===selected),master=selected==="master",readOnly=master&&!isAdmin;
- const groups=useMemo(()=>w?rowsOf(w,plan):[],[w,plan]);
- const devices=useMemo(()=>w?linkSet(w,plan):[],[w,plan]);
+ const plan=w?.plans.find(p=>p.id===selected);
+ const selectedBase=w?.bases.find(b=>b.id===selected);
+ const base=selectedBase||w?.bases.find(b=>b.id===plan?.baseId)||w?.bases[0];
+ const master=Boolean(selectedBase),readOnly=master&&!isAdmin;
+ const groups=useMemo(()=>base?rowsOf(base,plan):[],[base,plan]);
+ const devices=useMemo(()=>w?linkSet(w,plan,selectedBase):[],[w,plan,selectedBase]);
  const assigned=w?.devices.filter(d=>d.planId===plan?.id)||[];
  const clear=()=>{setDirty(false);setQuery("");setFilter("all");setPreview(undefined);setLookup("");setEditing(undefined);window.scrollTo(0,0)};
  const open=(id="",next:Tab="groups")=>{if(dirty&&!window.confirm("放弃当前未保存的修改？"))return;clear();setSelected(id);setTab(next);setError("")};
- const load=async()=>{try{setError("");setW(await request<Workspace>("/routing"))}catch(e){setError((e as Error).message)}};
+ const load=async()=>{try{setError("");const next=await request<Workspace>("/routing");setW(next);
+   try {
+     const stored=JSON.parse(localStorage.getItem(`routing-collapsed:${next.actorId}`)||"[]");
+     if(Array.isArray(stored))setCollapsed(new Set(stored.filter(id=>next.bases.some(base=>base.id===id))));
+   } catch {setCollapsed(new Set())}}catch(e){setError((e as Error).message)}};
  useEffect(()=>{void load()},[]);
- useEffect(()=>{setName(plan?.name||"总规则");setFallback(plan?plan.fallback??null:w?.fallback??null)},[selected,plan,w,tab]);
+ useEffect(()=>{setName(plan?.name||base?.name||"基础规则");setFallback(plan?plan.fallback??null:base?.fallback??null);setPendingBaseId(plan?.baseId)},[selected,plan,base,tab]);
  const change=async(path:string,method:string,body:object,done:(next:Workspace)=>void)=>{
    if(!w||saving)return;
    setSaving(true);
@@ -109,16 +125,16 @@ export function RoutingPage({request,isAdmin,onChanged,renderSettings,legacy}:Pr
    }catch(e){const msg=(e as Error).message;message.error(msg);setError(msg)}finally{setSaving(false)}
  };
  if(!w)return error?<Alert type="error" message={error} action={<Button onClick={load}>重试</Button>}/>:<div className="rp-loading"><Spin size="large"/> 正在加载规则…</div>;
- const own=plan?plan.rules:w.common;
- const save=(rules:Override[],success="已保存修改",extra:object={})=>change(master?"/common":"/plans/"+selected,"PUT",{
-   rules,name:plan?.name,fallback:plan?plan.fallback??null:w.fallback,order:plan?.order,...extra
+ const own=plan?plan.rules:base?.rules||[];
+ const save=(rules:Override[],success="已保存修改",extra:object={})=>change("/plans/"+selected,"PUT",{
+   rules,name,fallback,order:plan?.order,...extra
  },()=>{clear();message.success(success)});
  function updateGroup(g:Override){
    const replaced=own.filter(item=>item.id!==g.id);
    if(Object.keys(g).some(k=>k!=="id"))replaced.splice(own.some(r=>r.id===g.id)?own.findIndex(r=>r.id===g.id):own.length,0,g);
    return save(replaced);
  }
- const reset=(id:string)=>save(own.filter(r=>r.id!==id),"已恢复总规则设置");
+ const reset=(id:string)=>save(own.filter(r=>r.id!==id),"已恢复基础规则设置");
  const launch=(g?:Group)=>{setError("");setEditing(g??{id:"new",value:{id:uid(),enabled:true},name:"新建节点组",action:{type:"select"},size:0,enabled:true,state:"新增"});window.scrollTo(0,0)};
  const toggle=(g:Group,on:boolean)=>{
    const value={...g.value,enabled:on} as Override;
@@ -127,20 +143,47 @@ export function RoutingPage({request,isAdmin,onChanged,renderSettings,legacy}:Pr
  };
  const move=(i:number,diff:number)=>{
    const arr=groups.map(g=>g.id);[arr[i],arr[i+diff]]=[arr[i+diff],arr[i]];
-   if(master)void save(arr.map(id=>w.common.find(r=>r.id===id)!),"已调整节点组顺序");
+   if(master)void save(arr.map(id=>base!.rules.find(r=>r.id===id)!),"已调整节点组顺序");
    else void save(own,"已调整节点组顺序",{order:arr});
  };
  const remove=(g:Group)=>confirm.confirm({title:"删除节点组「"+g.name+"」？",content:master?"此操作将影响继承它的子规则。":"仅移除当前规则下的节点组。",okText:"删除",cancelText:"取消",okButtonProps:{danger:true},onOk:()=>save(own.filter(x=>x.id!==g.id),"已删除节点组")});
- const showHistory=async()=>{try{setHistory(await request<HistoryItem[]>("/routing/history"+(plan?"?planId="+encodeURIComponent(plan.id):"")))}catch(e){message.error((e as Error).message)}};
+ const showHistory=async()=>{try{setHistory(await request<HistoryItem[]>("/routing/history?planId="+encodeURIComponent(selected)))}catch(e){message.error((e as Error).message)}};
  const create=()=>{if(!newName.trim())return message.error("请填写规则名称");
    if(!owner)return message.error("请选择所属用户");
-   void change("/plans","POST",{name:newName.trim(),userId:owner},next=>{
+   if(!newBaseId)return message.error("请选择继承的基础规则");
+   void change("/plans","POST",{name:newName.trim(),userId:owner,baseId:newBaseId},next=>{
      const created=next.plans.find(p=>!w.plans.some(s=>s.id===p.id));
-     setShowNew(false);open(created?.id);message.success("已创建，节点组默认继承总规则");
+     setShowNew(false);persistCollapsed(new Set([...collapsed].filter(id=>id!==newBaseId)));open(created?.id);message.success("已创建，节点组默认继承所选基础规则");
    })};
+ const createBase=()=>{if(!newBaseName.trim())return message.error("请填写基础规则名称");
+   void change("/bases","POST",{name:newBaseName.trim(),...(copyFrom?{copyFrom}:{})},next=>{
+     const created=next.bases.find(item=>!w.bases.some(previous=>previous.id===item.id));
+     setShowNewBase(false);open(created?.id);message.success(copyFrom?"已复制基础规则":"已创建空白基础规则");
+   })};
+ const removeBase=(target:BasePlan)=>confirm.confirm({title:`删除基础规则「${target.name}」？`,content:"只允许删除没有子规则的非默认基础规则。",okText:"删除",okButtonProps:{danger:true},onOk:()=>change(`/bases/${target.id}`,"DELETE",{},next=>{open();message.success("已删除基础规则")})});
  const q=query.trim().toLowerCase();
- const list=[{id:"master",name:"总规则",username:"管理员"},...w.plans].filter(item=>(filter==="all"||(filter==="master")===(item.id==="master"))&&[item.username,item.name].some(s=>s.toLowerCase().includes(q)));
- const title=plan?.name||"总规则";
+ const matchingBases=w.bases.flatMap(item=>{
+   const children=w.plans.filter(plan=>plan.baseId===item.id);
+   const baseHit=item.name.toLowerCase().includes(q);
+   const matchingChildren=children.filter(plan=>[plan.username,plan.name].some(value=>value.toLowerCase().includes(q)));
+   if(q&&!baseHit&&!matchingChildren.length)return [];
+   if(filter==="base"&&!baseHit&&q)return [];
+   if(filter==="child"&&!children.length)return [];
+   return [{base:item,children:q&&!baseHit?matchingChildren:children}];
+ });
+ const matchingCount=matchingBases.reduce((count,item)=>count+1+(filter==="base"?0:item.children.length),0);
+ const persistCollapsed=(next:Set<string>)=>{
+   setCollapsed(next);
+   try {localStorage.setItem(`routing-collapsed:${w.actorId}`,JSON.stringify([...next]))} catch { /* Session-only when storage is unavailable. */ }
+ };
+ const toggleBase=(id:string)=>{const next=new Set(collapsed);if(next.has(id))next.delete(id);else next.add(id);persistCollapsed(next)};
+ const expandable=matchingBases.filter(x=>x.children.length).map(x=>x.base.id);
+ const allExpanded=expandable.every(id=>!collapsed.has(id));
+ const newChild=(baseId:string)=>{
+   setOwner(isAdmin?(w.users.length===1?w.users[0].id:undefined):w.actorId);
+   setNewBaseId(baseId);setNewName("");setShowNew(true);
+ };
+ const title=plan?.name||base?.name||"基础规则";
  const policies=[...new Set(["DIRECT","REJECT",...(devices[0]?.policies||[]).filter(n=>devices.every(d=>d.policies.includes(n)))])];
  const previewLink=async(id:string)=>{
    setLoading(true);try{setPreview(await request<Preview>("/routing/preview/"+id))}catch(e){message.error((e as Error).message)}finally{setLoading(false)}
@@ -153,34 +196,71 @@ export function RoutingPage({request,isAdmin,onChanged,renderSettings,legacy}:Pr
    <div className="rp-heading">
      <div className="rp-title">{selected&&<Button icon={<ArrowLeftOutlined/>} aria-label="返回上一级" onClick={back}/>}
        <div><h1>{editing?.name||(!selected?"规则管理":title)}</h1>
-       <p>{!selected?"选择一套规则维护节点组，或查看对应客户端的订阅链接。":editing?title+" · "+(editing.base?"继承自总规则 / "+editing.base.name:master?"总规则":"自定义节点组"):master?"所有子规则的基础设置":plan?.username+" · 继承自总规则 · "+groups.length+" 个节点组"}</p></div>
+       <p>{!selected?"按基础规则分组。点击箭头展开子规则，点击名称维护节点组。":editing?title+" · "+(editing.base?"继承自 "+base?.name+" / "+editing.base.name:master?"基础规则":"自定义节点组"):master?"当前基础规则及其子规则的公共设置":plan?.username+" · 继承自 "+base?.name+" · "+groups.length+" 个节点组"}</p></div>
      </div>
      <SpaceBox>
-       {!selected&&<Button type="primary" icon={<PlusOutlined/>} onClick={()=>{setOwner(w.users.length===1?w.users[0].id:undefined);setNewName("");setShowNew(true)}}>新建规则</Button>}
+       {!selected&&<>{isAdmin&&<Button icon={<PlusOutlined/>} onClick={()=>{setNewBaseName("");setCopyFrom(undefined);setShowNewBase(true)}}>新建基础规则</Button>}<Button type="primary" icon={<PlusOutlined/>} onClick={()=>newChild(w.bases[0].id)}>新建子规则</Button></>}
        {selected&&!editing&&tab==="groups"&&!readOnly&&<Button type="primary" icon={<PlusOutlined/>} onClick={()=>launch()}>新建节点组</Button>}
-       {editing?.base&&editing.state!=="继承"&&<Button icon={<ReloadOutlined/>} onClick={()=>{if(window.confirm("恢复这个节点组的总规则设置，放弃本组的个人修改？"))void reset(editing.id)}} disabled={saving}>恢复继承</Button>}
+       {editing?.base&&editing.state!=="继承"&&<Button icon={<ReloadOutlined/>} onClick={()=>{if(window.confirm("恢复这个节点组的基础规则设置，放弃本组的个人修改？"))void reset(editing.id)}} disabled={saving}>恢复继承</Button>}
      </SpaceBox>
    </div>
    {error&&<Alert type="error" message={error} showIcon className="rp-alert" closable onClose={()=>setError("")}/>}
    {!selected?<section className="rp-panel">
-    <div className="rp-tools"><h2>规则列表 <span>{list.length} 套</span></h2><SpaceBox><Input prefix={<SearchOutlined/>} placeholder="搜索规则名称或用户" allowClear value={query} onChange={e=>setQuery(e.target.value)}/><Select aria-label="筛选规则" value={filter} onChange={setFilter} options={[{value:"all",label:"全部规则"},{value:"master",label:"总规则"},{value:"child",label:"子规则"}]}/></SpaceBox></div>
+    <div className="rp-tools"><h2>规则列表 <span>{matchingCount} 套</span></h2>
+      <SpaceBox>
+        {!q && filter!=="base" && expandable.length>0 &&
+          <Button size="small" type="link" onClick={()=>persistCollapsed(allExpanded?new Set(expandable):new Set())}>
+            {allExpanded?"全部折叠":"全部展开"}
+          </Button>}
+        <Input prefix={<SearchOutlined/>} placeholder="搜索基础规则、子规则或用户" allowClear value={query} onChange={e=>setQuery(e.target.value)}/>
+        <Select aria-label="筛选规则" value={filter} onChange={setFilter} options={[{value:"all",label:"全部规则"},{value:"base",label:"仅基础规则"},{value:"child",label:"含子规则"}]}/>
+      </SpaceBox>
+    </div>
     <div className="rp-scroll"><table className="rp-table rp-plans"><thead><tr><th>规则名称</th><th>所属用户</th><th>继承自</th><th>节点组</th><th>订阅链接</th><th>操作</th></tr></thead>
-    <tbody>{list.map((p,index)=>{
-      const root=p.id==="master",child=w.plans.find(x=>x.id===p.id),links=w.devices.filter(d=>d.planId===p.id);
-      const count=child?rowsOf(w,child).length:w.common.length;
-      return <tr key={p.id} className={root?"rp-primary":""} onClick={()=>open(p.id)} tabIndex={0} onKeyDown={rowKeyHandler(()=>open(p.id))}>
-       <td><div className={'rp-entry '+(!root&&list[0]?.id==="master"?'rp-indent':'')}><Tile master={root} plan name={p.name}/><div><button>{p.name}</button>{root&&<Tag color="blue">基础</Tag>}<small>{root?"所有子规则的基础":child!.rules.length+" 个自定义节点组"}</small></div></div></td>
-       <td><span className="rp-owner">{p.username.slice(0,1).toUpperCase()}</span>{p.username}</td><td>{root?"—":"总规则"}</td><td>{count} 个</td>
-       <td>{root?"—":<button className="rp-link" onClick={e=>{e.stopPropagation();open(p.id,"links")}}><LinkOutlined/> {links.length} 条</button>}</td>
-       <td><button className="rp-link" onClick={e=>{e.stopPropagation();open(p.id,root?"groups":"links")}}>{root?readOnly||!isAdmin?"查看":"管理":"订阅链接"}<RightOutlined/></button></td></tr>
-    })}</tbody></table></div>{!list.length&&<Empty description="没有找到匹配的规则"/>}<div className="rp-caption">共 {list.length} 套规则</div>
+    <tbody>{matchingBases.flatMap(({base:baseRow,children})=>{
+      const expanded=Boolean(q)||!collapsed.has(baseRow.id),childRows=expanded&&filter!=="base"?children:[];
+      const baseChildren=w.plans.filter(item=>item.baseId===baseRow.id);
+      const baseLinks=w.devices.filter(device=>baseChildren.some(child=>child.id===device.planId));
+      const canCollapse=filter!=="base" && !q && baseChildren.length>0;
+      const rows=[<tr key={baseRow.id} className="rp-primary" onClick={()=>open(baseRow.id)} tabIndex={0} onKeyDown={rowKeyHandler(()=>open(baseRow.id))}>
+       <td><div className="rp-entry">
+         {canCollapse ? <Button type="text" className="rp-chevron"
+           icon={<RightOutlined rotate={expanded?90:0}/>} aria-expanded={expanded}
+           aria-label={(expanded?"折叠":"展开")+baseRow.name}
+           onClick={event=>{event.stopPropagation();toggleBase(baseRow.id)}}/>
+           :<span className="rp-arrow-space" />}
+         <Tile master name={baseRow.name}/><div>
+           <button>{baseRow.name}</button>
+           <Tag color="blue">{baseRow.id==="master"?"默认":"基础"}</Tag>
+           <small>{baseChildren.length} 条子规则</small>
+         </div>
+       </div></td>
+       <td><span className="rp-owner">管</span>管理员</td><td>—</td><td>{baseRow.rules.length} 个</td><td>{baseLinks.length} 条</td>
+       <td onClick={e=>e.stopPropagation()}><SpaceBox>
+         <Button type="link" className="rp-child-new" onClick={()=>newChild(baseRow.id)}>新建子规则</Button>
+         <Dropdown trigger={["click"]} menu={{items:[
+           {key:"open",label:isAdmin?"管理基础规则":"查看基础规则"},
+           ...(isAdmin?[{key:"copy",label:"复制为新基础规则"}]:[]),
+           ...(isAdmin&&baseRow.id!=="master"?[{key:"delete",label:baseChildren.length?"移出子规则后可删除":"删除基础规则",danger:true,disabled:!!baseChildren.length}]:[])
+         ],onClick:({key})=>{
+           if(key==="open")open(baseRow.id);
+           if(key==="copy"){setNewBaseName("");setCopyFrom(baseRow.id);setShowNewBase(true)}
+           if(key==="delete")void removeBase(baseRow);
+         }}}><Button type="text" aria-label={baseRow.name+" 更多操作"} icon={<MoreOutlined/>}/></Dropdown>
+       </SpaceBox></td></tr>];
+      return rows.concat(childRows.map((child,i)=>{const links=w.devices.filter(device=>device.planId===child.id);return <tr key={child.id} className={i===childRows.length-1?"rp-end":""} onClick={()=>open(child.id)} tabIndex={0} onKeyDown={rowKeyHandler(()=>open(child.id))}>
+       <td><div className="rp-entry rp-indent"><Tile plan name={child.name}/><div><button>{child.name}</button><small>{child.rules.length} 个自定义节点组</small></div></div></td>
+       <td><span className="rp-owner">{child.username.slice(0,1).toUpperCase()}</span>{child.username}</td><td>{baseRow.name}</td><td>{rowsOf(baseRow,child).length} 个</td>
+       <td><button className="rp-link" onClick={event=>{event.stopPropagation();open(child.id,"links")}}><LinkOutlined/> {links.length} 条</button></td>
+       <td><button className="rp-link" onClick={event=>{event.stopPropagation();open(child.id,"links")}}>订阅链接<RightOutlined/></button></td></tr>}));
+    })}</tbody></table></div>{!matchingBases.length&&<Empty description="没有找到匹配的规则"/>}<div className="rp-caption">{w.bases.length} 套基础规则 · {w.plans.length} 条子规则</div>
    </section>:editing?
    <RuleEditor key={editing.id} open isMaster={master} readOnly={readOnly} busy={saving} value={editing.value} base={editing.base}
-     peers={own.filter(r=>r.id!==editing.id).map(r=>({...r,name:r.name||w.common.find(c=>c.id===r.id)?.name}))} workspace={w} devices={devices} request={request} onDirty={setDirty} onClose={back} onSave={rule=>void updateGroup(rule)} />
+     peers={own.filter(r=>r.id!==editing.id).map(r=>({...r,name:r.name||base?.rules.find(c=>c.id===r.id)?.name}))} workspace={{...w,common:base?.rules||[],fallback:base?.fallback??null}} devices={devices} request={request} onDirty={setDirty} onClose={back} onSave={rule=>void updateGroup(rule)} />
    :<>
     <Tabs activeKey={tab} onChange={k=>{clear();setTab(k as Tab)}} items={[{key:"groups",label:"节点组"},...(!master?[{key:"links",label:"订阅链接"}]:[]),{key:"settings",label:"基础设置"}]}/>
     {tab==="groups"&&<>
-     {readOnly&&<Alert className="rp-alert" showIcon type="info" message="总规则只读。请在自己的子规则中修改继承的节点组。"/>}
+     {readOnly&&<Alert className="rp-alert" showIcon type="info" message="基础规则只读。请在自己的子规则中修改继承的节点组。"/>}
      <section className="rp-panel">
        <div className="rp-tools"><h2>节点组列表 <span>{groups.length}</span></h2><SpaceBox><Input value={query} allowClear prefix={<SearchOutlined/>} onChange={e=>setQuery(e.target.value)} placeholder="搜索节点组或域名"/>
        {!master&&<Select aria-label="节点组状态" value={filter} onChange={setFilter} options={["全部状态","继承","已修改","新增","已停用"].map((v,i)=>({value:i?v:"all",label:v}))}/>}</SpaceBox></div>
@@ -196,16 +276,21 @@ export function RoutingPage({request,isAdmin,onChanged,renderSettings,legacy}:Pr
         },items:[{key:"up",label:"上移",disabled:i===0||!!query||filter!=="all"},{key:"down",label:"下移",disabled:i===groups.length-1||!!query||filter!=="all"},g.base?{key:"restore",label:"恢复继承",disabled:g.state==="继承"}:{key:"delete",label:"删除节点组",danger:true}]}}><Button type="text" aria-label={g.name+" 更多操作"} icon={<MoreOutlined/>}/></Dropdown>}</SpaceBox></td></tr>
        })}</tbody></table></div>
        {!groups.some(matches)&&<Empty description="没有匹配的节点组"/>}
-       <div className="rp-caption">默认兜底 · {plan?.fallback||w.fallback||devices[0]?.fallback||"沿用客户端设置"}　<button className="rp-link" onClick={()=>setTab("settings")}>基础设置</button></div>
+       <div className="rp-caption">默认兜底 · {plan?.fallback||base?.fallback||devices[0]?.fallback||"沿用客户端设置"}　<button className="rp-link" onClick={()=>setTab("settings")}>基础设置</button></div>
      </section>
     </>}
     {tab==="links"&&plan&&<PlanLinks workspace={w} plan={plan} request={request} isAdmin={isAdmin} onUpdate={next=>{setW(next);onChanged()}} onSettings={setSettingsId}/>}
     {tab==="settings"&&<section className="rp-panel rp-settings">
       <h2>基础设置</h2>
-      <label>规则名称<Input maxLength={80} disabled={master} value={name} onChange={e=>setName(e.target.value)}/></label>
+      <label>规则名称<Input maxLength={80} disabled={readOnly} value={name} onChange={e=>setName(e.target.value)}/></label>
+      {!master&&<label>继承自<Select disabled={readOnly} value={pendingBaseId} onChange={setPendingBaseId} options={w.bases.map(item=>({value:item.id,label:item.name}))}/></label>}
       <label>默认兜底策略<Select allowClear disabled={readOnly} placeholder="沿用原有设置" value={fallback||undefined} onChange={v=>setFallback(v??null)} options={policies.map(n=>({value:n,label:n}))}/></label>
       <p>未命中的请求会继续匹配客户端原始规则，最后才使用兜底策略。</p>
-      <SpaceBox>{!readOnly&&<Button type="primary" loading={saving} onClick={()=>void save(own,"基础设置已更新",{name,fallback})}>保存设置</Button>}
+      <SpaceBox>{!readOnly&&<Button type="primary" loading={saving} onClick={()=>{
+        const changed=Boolean(plan&&pendingBaseId&&pendingBaseId!==plan.baseId);
+        if(changed&&!window.confirm("更换基础规则会改变所有继承内容；若当前覆盖项在新基础中不存在，保存会被拒绝。确定继续吗？"))return;
+        void save(own,"基础设置已更新",{name,fallback,...(changed?{baseId:pendingBaseId}:{})});
+      }}>保存设置</Button>}
       {!readOnly&&<Button icon={<HistoryOutlined/>} onClick={showHistory}>版本记录</Button>}
       {master&&isAdmin&&<Button icon={<DatabaseOutlined/>} onClick={()=>setShowTools(true)}>外部规则库与兼容工具</Button>}
       </SpaceBox>
@@ -216,11 +301,16 @@ export function RoutingPage({request,isAdmin,onChanged,renderSettings,legacy}:Pr
    {settingsId!==undefined&&renderSettings?.(settingsId,()=>{setSettingsId(undefined);void load();onChanged()})}
    <Modal title="新建规则" open={showNew} okText="创建规则" cancelText="取消" confirmLoading={saving} onOk={create} onCancel={()=>setShowNew(false)}>
      <div className="rp-settings"><label>规则名称<Input placeholder="例如 手机端" maxLength={80} value={newName} onChange={e=>setNewName(e.target.value)}/></label>
-     <label>继承自<Input disabled value="总规则"/></label>
+     <label>继承自<Select value={newBaseId} onChange={setNewBaseId} options={w.bases.map(item=>({value:item.id,label:item.name}))}/></label>
      <label>所属用户<Select disabled={!isAdmin} placeholder="选择所属用户" value={owner} onChange={setOwner} options={w.users.map(u=>({label:u.username,value:u.id}))}/></label>
-     <p>新规则默认继承总规则。创建后可在「订阅链接」中生成各端地址。</p></div>
+     <p>新规则继承所选基础规则。创建后可在「订阅链接」中生成各端地址。</p></div>
    </Modal>
-   <Modal title="规则版本" open={!!history} footer={null} onCancel={()=>setHistory(undefined)}><List dataSource={history||[]} renderItem={v=><List.Item actions={[<Button key="restore" onClick={()=>void change("/restore","POST",{id:v.id,planId:plan?.id},()=>{setHistory(undefined);message.success("已恢复")})}>恢复</Button>]}>{date(v.createdAt)} · {v.count} 个节点组</List.Item>}/></Modal>
+   <Modal title="新建基础规则" open={showNewBase} okText="创建基础规则" cancelText="取消" confirmLoading={saving} onOk={createBase} onCancel={()=>setShowNewBase(false)}>
+     <div className="rp-settings"><label>基础规则名称<Input placeholder="例如 家庭基础规则" maxLength={80} value={newBaseName} onChange={event=>setNewBaseName(event.target.value)}/></label>
+     <label>初始内容<Select allowClear placeholder="空白基础规则" value={copyFrom} onChange={setCopyFrom} options={w.bases.map(item=>({value:item.id,label:"复制 · "+item.name}))}/></label>
+     <p>可以从空白开始，也可以复制现有基础规则后独立维护。</p></div>
+   </Modal>
+   <Modal title="规则版本" open={!!history} footer={null} onCancel={()=>setHistory(undefined)}><List dataSource={history||[]} renderItem={v=><List.Item actions={[<Button key="restore" onClick={()=>void change("/restore","POST",{id:v.id,planId:selected},()=>{setHistory(undefined);message.success("已恢复")})}>恢复</Button>]}>{date(v.createdAt)} · {v.count} 个节点组</List.Item>}/></Modal>
    <Modal title="外部规则库与兼容工具" open={showTools} onCancel={()=>setShowTools(false)} footer={null} width="90%" destroyOnHidden>{showTools&&legacy}</Modal>
  </div>
 }

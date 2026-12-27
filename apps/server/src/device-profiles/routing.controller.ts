@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { UserRole } from '@prisma/client';
 import { JwtGuard } from '../auth/jwt.guard';
 import { RequestWithUser } from '../auth/auth.types';
@@ -22,6 +22,14 @@ export class RoutingController {
   }
   @Put('common') @Roles(UserRole.ADMIN)
   common(@Req() req: RequestWithUser,@Body() body:any) { return this.routing.save(req.user!,'master',body); }
+  @Post('bases') @Roles(UserRole.ADMIN)
+  createBase(@Req() req: RequestWithUser, @Body() body:any) {
+    return this.routing.createBase(req.user!,body);
+  }
+  @Delete('bases/:id') @Roles(UserRole.ADMIN)
+  removeBase(@Req() req: RequestWithUser, @Param('id') id:string, @Body() body:any) {
+    return this.routing.removeBase(req.user!,id,body);
+  }
   @Post('plans') create(@Req() req: RequestWithUser,@Body() body:any) { return this.routing.create(req.user!,body); }
   @Put('plans/:id') change(@Req() req: RequestWithUser,@Param('id') id:string,@Body() body:any) {
     return this.routing.save(req.user!,id,body);

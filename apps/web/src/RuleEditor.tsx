@@ -382,7 +382,7 @@ export function RuleEditor({
       <fieldset className="combined-rule-fields" disabled={readOnly || busy}>
       <div className="combined-rule-topbar">
         <div className="combined-rule-title-field">
-          <Space><Text type="secondary">节点组名称</Text>{isMaster ? <Tag color="purple">总规则</Tag> : base ? <Tag color="blue">继承总规则</Tag> : <Tag>独立子规则</Tag>}</Space>
+          <Space><Text type="secondary">节点组名称</Text>{isMaster ? <Tag color="purple">基础规则</Tag> : base ? <Tag color="blue">继承基础规则</Tag> : <Tag>独立子规则</Tag>}</Space>
           <Input value={name} maxLength={80} placeholder="例如 YouTube" onChange={(event) => setName(event.target.value)} />
         </div>
         <div className="combined-rule-top-field">
@@ -443,7 +443,7 @@ export function RuleEditor({
 
           {inheritedFlows.length > 0 && (
             <div className="combined-rule-inherited-list">
-              <Text strong>从总规则继承 <Tag>{inheritedFiltered.length}</Tag></Text>
+              <Text strong>从基础规则继承 <Tag>{inheritedFiltered.length}</Tag></Text>
               {inheritedPage.map((flow) => {
                 const key = exclusionValue(flow);
                 const removed = excluded.includes(key);
@@ -473,7 +473,7 @@ export function RuleEditor({
                 <Col flex="auto">
                   <Input status={duplicateConflicts.some(c=>c.flow===flow)?"error":undefined} value={flow.domain} placeholder="example.com" onChange={(event) => updateFlow(index, { domain: event.target.value })} />
                   {duplicateConflicts.filter(c=>c.flow===flow).map(c=><Text key="duplicate" type="danger" role="alert">已存在于「{c.names.join("、")}」</Text>)}
-                  {!isMaster && !duplicateConflicts.some(c=>c.flow===flow) && workspace.common.some(row=>row.flows.some(item=>normalize(item.domain)===normalize(flow.domain))) && <Text type="secondary">优先于总规则中的同名域名</Text>}
+                  {!isMaster && !duplicateConflicts.some(c=>c.flow===flow) && workspace.common.some(row=>row.flows.some(item=>normalize(item.domain)===normalize(flow.domain))) && <Text type="secondary">优先于基础规则中的同名域名</Text>}
                 </Col>
                 <Col flex="38px"><Button danger type="text" icon={<DeleteOutlined />} aria-label="删除匹配规则" onClick={() => setLocalFlows((items) => items.filter((_, position) => position !== index))} /></Col>
               </Row>
@@ -616,10 +616,10 @@ export function RuleEditor({
             <Title level={5}>规则优先级</Title>
             <ol>
               <li>当前子规则的新增、排除和节点设置</li>
-              <li>总规则中未被修改的内容</li>
+              <li>基础规则中未被修改的内容</li>
               <li>客户端原始规则和最终兜底</li>
             </ol>
-            <Text type="secondary">同一层内重复域名必须先处理；子规则与总规则不同属于正常覆盖。</Text>
+            <Text type="secondary">同一层内重复域名必须先处理；子规则与基础规则不同属于正常覆盖。</Text>
           </div>
         </section>
       </div>
@@ -638,12 +638,12 @@ export function RuleEditor({
           <Select value={addMatch} options={matchOptions.map(([value, label]) => ({ value, label }))} onChange={setAddMatch} />
           <Text type="secondary">域名或匹配内容</Text>
           <Input autoFocus status={addError ? "error" : undefined} value={addDomain} placeholder="例如 youtube.com" onChange={(event) => setAddDomain(event.target.value)} onPressEnter={addFlow} />
-          {addError ? <Alert type="error" showIcon message={addError} /> : inheritedOwner ? <Alert type="info" showIcon message={`将覆盖总规则「${inheritedOwner.name}」的处理方式`} description="这属于有效的子规则覆盖，只对当前规则方案生效。" /> : normalizedAddDomain ? <Alert type="success" showIcon message="可以添加" /> : null}
+          {addError ? <Alert type="error" showIcon message={addError} /> : inheritedOwner ? <Alert type="info" showIcon message={`将覆盖基础规则「${inheritedOwner.name}」的处理方式`} description="这属于有效的子规则覆盖，只对当前规则方案生效。" /> : normalizedAddDomain ? <Alert type="success" showIcon message="可以添加" /> : null}
         </div>
       </Modal>
       <div className="combined-rule-footer">
         <div>
-          <Text type="secondary">{readOnly?"总规则仅供查看":"保存后，客户端下次更新订阅时生效。"}</Text>
+          <Text type="secondary">{readOnly?"基础规则仅供查看":"保存后，客户端下次更新订阅时生效。"}</Text>
           <div className="combined-rule-bottom-summary">
             <span>继承 {effectiveInherited.length} 条</span>
             <span>{base?"新增":"自定义"} {localFlows.length} 条</span>

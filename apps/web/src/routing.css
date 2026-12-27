@@ -10,9 +10,30 @@
 .rp-actions{gap:10px;flex-wrap:wrap}.rp-tools .ant-input-affix-wrapper{width:248px;height:36px}.rp-tools .ant-input-prefix{margin-right:8px;color:#8694a9}.rp-tools .ant-select{min-width:116px;height:36px}
 .rp-scroll{overflow:auto}.rp-table{width:100%;text-align:left;border-collapse:collapse}.rp-table th{font-weight:500;color:#627089;font-size:13px;background:#f7f9fc;border-block:1px solid #edf0f5;padding:13px 11px;white-space:nowrap}
 .rp-table td{padding:14px 11px;border-bottom:1px solid #eef1f6;white-space:nowrap;font-variant-numeric:tabular-nums}.rp-table tr:last-child td{border:0}.rp-table tr :is(th,td):first-child{padding-left:23px}.rp-table tr :is(th,td):last-child{padding-right:21px;text-align:right}.rp-table td:last-child .rp-actions{justify-content:flex-end;gap:0;flex-wrap:nowrap}.rp-plans td{height:84px}.rp-table tbody tr{cursor:pointer}.rp-table tbody tr:hover{background:#f6f9ff}.rp-table tr:hover .rp-entry button,.rule-ui .rp-link{color:var(--ui-blue)}.rp-link .anticon{font-size:14px}.rp-table td:last-child .rp-link .anticon{font-size:12px;margin-left:18px;color:#91a2bb}
-.rp-icon{width:35px;height:35px;border-radius:10px;display:grid;place-items:center;color:var(--ui-blue);background:#ebf2ff;flex:none;font-size:18px}.rp-plans .rp-icon{width:42px;height:42px;border-radius:12px;font-size:21px}.rp-master{background:linear-gradient(145deg,#5192ff,#2457d9);color:white}.rp-red{color:#e82925;background:#ffedec}.rp-mint{color:#008b79;background:#e2f7f1}.rp-purple{color:#734bd3;background:#f1ebff}.rp-pink{color:#e62953;background:#ffecef}.rp-dark{color:#39496c;background:#ecf0f6}.rp-primary{background:#f6f9ff}.rp-entry{font-size:14px;font-weight:600;gap:11px}.rp-plans .rp-entry{font-size:15px;gap:14px}.rp-entry .ant-tag{margin-left:9px}.rp-entry small{font-size:12px;color:#77879f;font-weight:400;display:block;margin-top:3px}.rp-owner{display:inline-grid;place-items:center;border-radius:50%;width:24px;height:24px;background:#eff3fb;color:#5b7092;margin-right:7px;font-size:12px}
+.rp-icon{width:35px;height:35px;border-radius:10px;display:grid;place-items:center;color:var(--ui-blue);background:#ebf2ff;flex:none;font-size:18px}.rp-plans .rp-icon{width:42px;height:42px;border-radius:12px;font-size:21px}.rp-master{background:linear-gradient(145deg,#5192ff,#2457d9);color:white}.rp-red{color:#e82925;background:#ffedec}.rp-mint{color:#008b79;background:#e2f7f1}.rp-purple{color:#734bd3;background:#f1ebff}.rp-pink{color:#e62953;background:#ffecef}.rp-dark{color:#39496c;background:#ecf0f6}.rp-primary{background:#f6f9ff}.rp-entry{font-size:14px;font-weight:600;gap:11px}.rp-plans .rp-entry{font-size:15px;gap:14px}.rp-entry .ant-tag{margin-left:9px}.rp-entry small{font-size:12px;color:#77879f;font-weight:400;display:block;margin-top:3px}.rp-owner{display:inline-grid;place-items:center;border-radius:50%;width:24px;height:24px;background:#eff3fb;color:#5b7092;margin-right:7px;font-size:12px}.rp-chevron.ant-btn{width:26px;height:26px;padding:0;margin-right:-5px;color:#7c8ca5}.rp-chevron .anticon{transition:transform .16s ease}
 .rp-indent{position:relative;padding-left:32px}.rp-indent:before{content:"";position:absolute;left:12px;top:-43px;width:13px;height:64px;border:solid #d2deef;border-width:0 0 1.5px 1.5px;border-radius:0 0 0 6px}.rp-plans tr:not(:last-child) .rp-indent:after{content:"";position:absolute;left:12px;top:18px;height:52px;width:1.5px;background:#d2deef}
 .rp-caption{padding:16px 23px;border-top:1px solid #edf0f5;color:#74829a;font-size:13px}.rp-loading{padding:100px;text-align:center}.rp-alert{margin:0 0 16px}.rp-settings{display:grid;gap:17px;padding:24px}.ant-modal .rp-settings{padding:12px 0}.rp-settings label{display:grid;gap:7px;max-width:480px}.rp-settings .ant-select{width:100%}
 .rule-ui .ant-tabs-tab{font-size:15px}.rule-ui .ant-tabs-nav{margin-bottom:19px}.rule-ui .ant-tabs-content-holder{display:none}.rp-entry button{text-align:left}.rp-entry button:focus-visible,.rp-link:focus-visible,.rp-table tr:focus-visible{outline:2px solid #749fff;outline-offset:2px}
 @media(max-width:900px){.rp-table tr :is(th,td):first-child{padding-left:14px}.rp-table tr :is(th,td):last-child{padding-right:12px}.rp-tools{padding:14px}.rp-table td,.rp-table th{padding:12px 8px}.rp-plans :is(td,th):nth-child(3){display:none}.rp-heading h1{font-size:23px}}
 @media(max-width:700px){.rp-plans :is(td,th):nth-child(2),.rp-plans :is(td,th):nth-child(5),.rp-table:not(.rp-plans) :is(td,th):is(:nth-child(2),:nth-child(3),:nth-child(4),:nth-child(6)){display:none}.rp-indent{padding:0}.rp-indent:after,.rp-indent:before{display:none}.rp-plans .rp-icon{width:30px;height:30px;font-size:16px}.rp-plans .rp-entry,.rp-entry{font-size:13px;gap:6px}.rp-table td,.rp-table th{font-size:12px;padding:10px 5px}.rp-entry button{max-width:125px;overflow:hidden;text-overflow:ellipsis}.rp-tools .rp-actions{flex-wrap:nowrap;width:100%}.rp-tools .ant-input-affix-wrapper{width:auto;flex:1;min-width:0}.rp-tools .ant-select{min-width:100px}.rp-table td:last-child .rp-link .anticon{display:none}.rp-crumb{overflow:auto;white-space:nowrap}.rp-settings{padding:15px}.rp-heading{gap:10px;margin-bottom:14px}.rp-entry .ant-tag{display:none}}
+.rp-plans .rp-entry .rp-chevron,.rp-arrow-space{width:26px;min-width:26px;height:28px;color:#43619b;padding:0;display:inline-flex;align-items:center;justify-content:center;flex:none}
+.rp-plans .rp-entry .rp-chevron:hover{color:#255de5;background:#dfeaff}
+.rp-plans .rp-primary .rp-entry{gap:9px}
+.rp-plans .rp-indent {padding-left:68px}
+.rp-plans .rp-indent:before,.rp-plans .rp-indent:after{left:54px}
+.rp-plans tr.rp-end .rp-indent:after{display:none}
+.rp-plans .rp-primary .rp-entry small{margin-top:4px}
+.rp-plans .rp-primary .rp-icon{position:relative;z-index:1}
+.rp-plans .rp-primary td{border-top:1px solid #dfe8f8}
+.rp-plans .rp-child-new{padding-inline:6px}
+@media(max-width:700px){
+.rp-plans .rp-indent{padding-left:31px}
+.rp-plans .rp-entry .rp-chevron,.rp-arrow-space{width:20px;min-width:20px}
+.rp-plans .rp-primary .rp-entry{gap:5px}
+.rp-plans .rp-child-new{font-size:12px;padding-inline:0}
+.rp-plans .rp-entry .rp-icon{display:none}
+.rule-ui .rp-tools .rp-actions{flex-wrap:wrap}
+.rule-ui .rp-tools .ant-input-affix-wrapper{flex-basis:140px}
+.rule-ui .rp-tools .ant-select{width:105px}
+.rp-plans td:nth-child(4),.rp-plans th:nth-child(4){display:none}
+}

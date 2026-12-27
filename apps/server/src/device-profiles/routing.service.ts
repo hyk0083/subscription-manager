@@ -17,13 +17,21 @@ import { listSources, readSources } from './routing-sources';
 import { parseEdits, reject, safeLabel } from './routing-input';
 import { Override, Rule, Flow } from './routing-types';
 
+const DEFAULT_BASE = 'master';
+const isBase = (plan:RoutingPlan) => plan.userId === null;
+function findBase(plans:RoutingPlan[], id:string) {
+  const base = plans.find(p => p.id === id && isBase(p));
+  if (!base) reject('基础规则不存在，请重新选择');
+  return base;
+}
+
 const user = {select:{username:true,status:true}} as const;
 const visibleTo = (actor:AuthUser) => actor.role===UserRole.ADMIN ? {} : { userId:actor.id };
 const json = (input:unknown) => input as Prisma.InputJsonValue;
 const rulesOf = (plan?: RoutingPlan) => (plan?.rules || []) as unknown as Override[];
 const idsOf = (entries:Override[]) => [...new Set(entries.flatMap(r => (r.refs||[]).filter(x=>x.mode==='dynamic').map(x=>x.sourceId)))];
 const publicRules = (plan:RoutingPlan) => rulesOf(plan).map(r=>({...r,refs:r.refs?.map(({snapshot,...ref})=>({...ref,count:snapshot?.length}))}));
-type Version = {order?:string[];id:string;createdAt:string;name:string;rules:Override[];fallback:string|null};
+type Version = {baseId?:string|null;order?:string[];id:string;createdAt:string;name:string;rules:Override[];fallback:string|null};
 type Profile = Pick<DeviceProfile,'id'|'planId'|'userId'|'client'|'templateCiphertext'|'token'|'updatedAt'> & {sourceGroups?:unknown};
 type Output = ReturnType<typeof compileRules> & {fallback:string|null;baseline?:Rule[]};
 
@@ -65,13 +73,13 @@ export class RoutingService {
   private async state(actor:AuthUser) {
     const own=visibleTo(actor);
     const [plans,devices]=await Promise.all([
-      this.db.routingPlan.findMany({where:actor.role==='ADMIN'?{}:{OR:[{id:'master'},own]},include:{user},orderBy:{id:'asc'}}),
+      this.db.routingPlan.findMany({where:actor.role==='ADMIN'?{}:{OR:[{userId:null},own]},include:{user},orderBy:{id:'asc'}}),
       this.db.deviceProfile.findMany({where:own,include:{user},orderBy:{id:'asc'}}),
     ]);
     const master=plans.find(p=>p.id==='master');
-    if(!master)throw new NotFoundException("未初始化总规则");
+    if(!master)throw new NotFoundException("未初始化默认基础规则");
     const revision=createHash('sha256').update(JSON.stringify([
-      plans.map(p=>[p.id,p.version]),devices.map(d=>[d.id,d.updatedAt,d.planId])
+      plans.map(p=>[p.id,p.baseId,p.version]),devices.map(d=>[d.id,d.updatedAt,d.planId])
     ])).digest('hex');
     return {master,plans,devices,revision};
   }
@@ -97,9 +105,12 @@ export class RoutingService {
         ...info,url:subscriptionBase()+'/sub/'+d.token,
         compatibility:{output:info.nodes.length,...compat.get(d.id)}};
     });
-    return {revision,users,sources,devices:links,airports:[...airports],regions:[...regions],
+    const bases = [master, ...plans.filter(p=>isBase(p) && p.id!==DEFAULT_BASE)].map(p=>({
+      id:p.id, name:p.name, rules:publicRules(p), fallback:p.fallback,
+    }));
+    return {revision,actorId:actor.id,bases,users,sources,devices:links,airports:[...airports],regions:[...regions],
       common:publicRules(master),fallback:master.fallback,plans:plans.filter(p=>p.userId).map(p=>({
-        id:p.id,name:p.name,userId:p.userId,username:p.user?.username,order:p.groupOrder||[],rules:publicRules(p),fallback:p.fallback
+        id:p.id,baseId:p.baseId??DEFAULT_BASE,name:p.name,userId:p.userId,username:p.user?.username,order:p.groupOrder||[],rules:publicRules(p),fallback:p.fallback
       }))};
   }
 
@@ -124,10 +135,16 @@ export class RoutingService {
   }
 
   async current(profile:Profile) {
-    const plans=await this.db.routingPlan.findMany({where:{OR:[{id:'master'},...(profile.planId?[{id:profile.planId,userId:profile.userId}]:[])]}});
-    const master=plans.find(p=>p.id==='master');
-    if(!master) throw new NotFoundException();
-    return this.compile(master,plans.find(p=>p.id===profile.planId),false);
+    if(profile.planId) {
+      const child=await this.db.routingPlan.findFirst({
+        where:{id:profile.planId,userId:profile.userId}, include:{base:true},
+      });
+      if(!child?.base || !isBase(child.base)) throw new NotFoundException('订阅的基础规则不可用');
+      return this.compile(child.base,child,false);
+    }
+    const root=await this.db.routingPlan.findUnique({where:{id:DEFAULT_BASE}});
+    if(!root) throw new NotFoundException();
+    return this.compile(root,undefined,false);
   }
 
   async download(profile:Profile,template:string){
@@ -157,15 +174,41 @@ export class RoutingService {
     return render(d,this.crypto.decrypt(d.templateCiphertext),output);
   }
 
+  async createBase(actor:AuthUser,body:any){
+    if(actor.role!=='ADMIN')throw new ForbiddenException('仅管理员可创建基础规则');
+    const {plans}=await this.editable(actor,body);
+    const name=safeLabel(body.name);
+    if(plans.some(p=>isBase(p)&&p.name===name))reject('基础规则名称重复');
+    const from=body.copyFrom?findBase(plans,safeLabel(body.copyFrom)):undefined;
+    await this.db.routingPlan.create({data:{
+      name,rules:json(rulesOf(from)),fallback:from?.fallback??null,
+    }});
+    return this.workspace(actor);
+  }
+
+  async removeBase(actor:AuthUser,id:string,body:any){
+    if(actor.role!=='ADMIN')throw new ForbiddenException('仅管理员可删除基础规则');
+    const {plans}=await this.editable(actor,body);
+    const base=findBase(plans,id);
+    if(base.id===DEFAULT_BASE)reject('默认基础规则不能删除');
+    if(plans.some(p=>p.baseId===id))reject('请先将子规则移至其他基础规则');
+    const result=await this.db.routingPlan.deleteMany({where:{
+      id,userId:null,version:base.version,children:{none:{}},devices:{none:{}},
+    }});
+    if(!result.count)throw new ConflictException('基础规则正在使用或已更新，请刷新');
+    return this.workspace(actor);
+  }
+
   async create(actor:AuthUser,body:any){
-    await this.editable(actor,body);
+    const {plans}=await this.editable(actor,body);
+    const base=findBase(plans,body.baseId??DEFAULT_BASE);
     const userId=body.userId||actor.id;
     if(actor.role!=='ADMIN'&&actor.id!==userId)throw new ForbiddenException();
     const owner=await this.db.user.findFirst({where:{id:safeLabel(userId),status:'ACTIVE'}});
     if(!owner) reject('用户不存在或已停用');
     const name=safeLabel(body.name);
     if(await this.db.routingPlan.findFirst({where:{userId,name}}))reject('该用户已有同名方案');
-    await this.db.routingPlan.create({data:{userId,name,rules:[]}});
+    await this.db.routingPlan.create({data:{userId,baseId:base.id,name,rules:[]}});
     return this.workspace(actor);
   }
 
@@ -176,27 +219,37 @@ export class RoutingService {
   }
 
   async save(actor:AuthUser,id:string,body:any,restore=false){
-    const {plans,master,devices}=await this.editable(actor,body);
-    if(id==='master'&&actor.role!=='ADMIN') throw new ForbiddenException('只有管理员可以修改总规则');
+    const {plans,devices}=await this.editable(actor,body);
     const plan=plans.find(p=>p.id===id);
     if(!plan) throw new NotFoundException('无权使用该方案');
     const history=plan.history as unknown as Version[];
     const old=restore?history.find(x=>x.id===body.id):undefined;
     if(restore&&!old)reject('未找到历史版本');
-    const common=id==='master';
+    const common=isBase(plan);
+    if(common && actor.role!=='ADMIN') throw new ForbiddenException('只有管理员可以修改基础规则');
+    if(common && body.baseId)reject('基础规则不能继承另一套基础规则');
+    const baseId=common?null:(old ? old.baseId??DEFAULT_BASE : body.baseId??plan.baseId??DEFAULT_BASE);
+    const master=common?plan:findBase(plans,baseId!);
+    if(!common && baseId!==plan.baseId) {
+      const previous=rulesOf(findBase(plans,plan.baseId??DEFAULT_BASE));
+      const inheritedIds=new Set(previous.map(r=>r.id));
+      const nextIds=new Set(rulesOf(master).map(r=>r.id));
+      const invalid=rulesOf(plan).some(r=>inheritedIds.has(r.id)!==nextIds.has(r.id));
+      if(!restore && invalid)reject('新基础规则与现有覆盖不兼容，请先恢复相关节点组的继承或选择同源副本');
+    }
     const rules=old?.rules ?? await parseEdits(this.db,body.rules,rulesOf(plan),common?[]:rulesOf(master));
     const fallback=old?old.fallback:body.fallback?safeLabel(body.fallback,128):null;
-    const name=common?'总规则':safeLabel(old?.name??body.name??plan.name);
-    if(plans.some(p=>p.userId===plan.userId&&p.id!==id&&p.name===name))reject('该用户已有同名方案');
+    const name=safeLabel(old?.name??body.name??plan.name);
+    if(plans.some(p=>p.userId===plan.userId&&p.id!==id&&p.name===name))reject(common?'基础规则名称重复':'该用户已有同名方案');
     const nextOrder=common?[]:old?old.order||[]:body.order!==undefined?asList(body.order):asList(plan.groupOrder||[]);
     const validIds=new Set([...rulesOf(master),...rules].map(r=>r.id));
     const groupOrder=nextOrder.filter(k=>validIds.has(k));
-    const draft:RoutingPlan={...plan,name,groupOrder,rules:rules as unknown as Prisma.JsonValue,fallback};
+    const draft:RoutingPlan={...plan,baseId,name,groupOrder,rules:rules as unknown as Prisma.JsonValue,fallback};
     const root=common?draft:master;
     const next=common?undefined:draft;
     if(common) {
       const removed=new Set(rulesOf(master).filter(r=>!rules.some(item=>item.id===r.id)).map(r=>r.id));
-      if(plans.some(p=>p.userId && rulesOf(p).some(r=>removed.has(r.id))))reject('有子方案正在覆盖这条规则，请先恢复继承或停用该总规则');
+      if(plans.some(p=>p.baseId===id && rulesOf(p).some(r=>removed.has(r.id))))reject('有子规则正在覆盖该节点组，请先恢复继承或停用该组');
     }
     const check=await this.compile(root,next);
     if (!common && !devices.some(d=>d.planId===id)) {
@@ -209,6 +262,7 @@ export class RoutingService {
     for(const d of devices){
       if(!common && d.planId!==id) continue;
       const sub=common?plans.find(p=>p.id===d.planId):next;
+      if(common && (sub?.baseId??DEFAULT_BASE)!==id)continue;
       let output:Output=check;
       if(common&&sub){
         if(!variants.has(sub.id))variants.set(sub.id,await this.compile(root,sub));
@@ -216,9 +270,9 @@ export class RoutingService {
       }
       this.renderForPreview(d,output);
     }
-    const snapshot={order:plan.groupOrder||[],id:randomUUID(),createdAt:new Date().toISOString(),name:plan.name,rules:rulesOf(plan),fallback:plan.fallback};
+    const snapshot={baseId:plan.baseId,order:plan.groupOrder||[],id:randomUUID(),createdAt:new Date().toISOString(),name:plan.name,rules:rulesOf(plan),fallback:plan.fallback};
     const update=await this.db.routingPlan.updateMany({where:{id,version:plan.version},data:{
-      name,fallback,groupOrder,rules:json(rules),history:json([snapshot,...history].slice(0,10)),version:{increment:1}
+      baseId,name,fallback,groupOrder,rules:json(rules),history:json([snapshot,...history].slice(0,10)),version:{increment:1}
     }});
     if(!update.count)throw new ConflictException('页面已过期，请刷新');
     return this.workspace(actor);
@@ -232,7 +286,7 @@ export class RoutingService {
     const current=devices.filter(d=>d.userId===userId);
     const selected=asList(body.deviceIds), clients=asList(body.clients??[]);
     if(selected.some(key=>!current.some(d=>d.id===key)))throw new ForbiddenException('只能选择方案所属用户的链接');
-    const compiled=await this.compile(master,plan);
+    const compiled=await this.compile(findBase(plans,plan.baseId??DEFAULT_BASE),plan);
     const root=await this.compile(master);
     for(const d of current){
       if(selected.includes(d.id))this.renderForPreview(d,compiled);
