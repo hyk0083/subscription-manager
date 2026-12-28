@@ -110,3 +110,31 @@ it("limits generation to one client and rejects invalid settings before saving",
  await expect(service.save(user,"child",{revision,rules:[],clientSettings:{client:"OPENCLASH",settings:{dns:"system"}}})).rejects.toThrow();
  expect(db.routingPlan.updateMany).not.toHaveBeenCalled();
 });
+
+describe("child plan deletion",()=>{
+  it("rejects stale revisions, base rules and other users' plans before changing links",async()=>{
+    const {db,service}=fixture();
+    const transaction=jest.fn();
+    Object.assign(db,{$transaction:transaction});
+    const {revision}=await service.workspace(user);
+    await expect(service.removePlan(user,"child",{revision:"stale"})).rejects.toThrow(ConflictException);
+    await expect(service.removePlan(user,"master",{revision})).rejects.toThrow();
+    await expect(service.removePlan({...user,id:"other"},"child",{revision})).rejects.toThrow();
+    expect(transaction).not.toHaveBeenCalled();
+  });
+});
+
+it("deletes only confirmed links of the same owner before deleting the child",async()=>{
+  const {db,service}=fixture();
+  const {revision}=await service.workspace(user);
+  const tx={deviceProfile:{deleteMany:jest.fn().mockResolvedValue({count:1})},routingPlan:{deleteMany:jest.fn().mockResolvedValue({count:1})}};
+  Object.assign(db,{$transaction:(run:Function)=>run(tx)});
+  await expect(service.removePlan(user,"child",{revision})).rejects.toThrow(ConflictException);
+  expect(tx.deviceProfile.deleteMany).not.toHaveBeenCalled();
+  await service.removePlan(user,"child",{revision,deleteLinks:true});
+  expect(tx.deviceProfile.deleteMany).toHaveBeenCalledWith({where:{planId:"child",userId:"owner",OR:[{id:profile.id,updatedAt:profile.updatedAt}]}});
+  expect(tx.routingPlan.deleteMany).toHaveBeenCalledWith({where:{id:"child",userId:"owner",version:1,children:{none:{}},devices:{none:{}}}});
+  tx.deviceProfile.deleteMany.mockResolvedValue({count:0});
+  await expect(service.removePlan(user,"child",{revision,deleteLinks:true})).rejects.toThrow(ConflictException);
+  expect(tx.routingPlan.deleteMany).toHaveBeenCalledTimes(1);
+});

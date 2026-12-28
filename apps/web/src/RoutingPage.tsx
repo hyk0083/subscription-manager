@@ -182,6 +182,22 @@ export function RoutingPage({request,isAdmin,onChanged,publishedReview,impacts=[
      const created=next.bases.find(item=>!w.bases.some(previous=>previous.id===item.id));
      setShowNewBase(false);open(created?.id);message.success(copyFrom?"已复制基础规则":"已创建空白基础规则");
    })};
+ const removePlan=(child:Plan,links:Link[])=>confirm.confirm({
+   title:`删除子规则「${child.name}」？`,
+   content:<>
+     <p>所属用户 · {child.username}</p>
+     {links.length>0 && <>
+       <p>将同时永久删除 {links.length} 条订阅链接和 {links.reduce((n,d)=>n+(d.usage?.total||0),0)} 条下载记录。</p>
+       <ul>{links.map(link=><li key={link.id}>{link.name}{link.enabled?"":"（已停用）"}</li>)}</ul>
+       <p>旧链接将立即失效，设备已下载的配置仍会保留。</p><p>链接内的客户端模板也会删除。若没有其他可复用模板，重新生成前需要先添加模板。</p>
+     </>}
+     <p>此操作无法撤销。基础规则和其他子规则不受影响。</p>
+   </>,
+   okText:links.length?"删除规则及关联数据":"删除子规则",cancelText:"取消",okButtonProps:{danger:true},
+   onOk:()=>change(`/plans/${child.id}`,"DELETE",{deleteLinks:links.length>0},()=>{
+     message.success("已删除子规则「"+child.name+"」");
+   }),
+ });
  const removeBase=(target:BasePlan)=>confirm.confirm({title:`删除基础规则「${target.name}」？`,content:"只允许删除没有子规则的非默认基础规则。",okText:"删除",okButtonProps:{danger:true},onOk:()=>change(`/bases/${target.id}`,"DELETE",{},next=>{open();message.success("已删除基础规则")})});
  const q=query.trim().toLowerCase();
  const impactedPlanIds=new Set(impacts.map(item=>item.planId));
@@ -295,7 +311,14 @@ export function RoutingPage({request,isAdmin,onChanged,publishedReview,impacts=[
        <td><div className="rp-entry rp-indent"><Tile plan name={child.name}/><div><button>{child.name}</button>{childImpact.length>0&&<Tooltip title={`${childImpact.length} 个客户端受到节点变化影响`}><WarningFilled className="rp-impact-icon" aria-label="受到节点变化影响"/></Tooltip>}<small>{child.rules.length} 条自定义分流规则</small></div></div></td>
        <td><span className="rp-owner">{child.username.slice(0,1).toUpperCase()}</span>{child.username}</td><td>{baseRow.name}</td><td>{rowsOf(baseRow,child).length} 个</td>
        <td><button className="rp-link" onClick={event=>{event.stopPropagation();open(child.id,"links")}}><LinkOutlined/> {links.length} 条</button></td>
-       <td><button className="rp-link" onClick={event=>{event.stopPropagation();open(child.id,"links")}}>订阅链接<RightOutlined/></button></td></tr>}));
+       <td onClick={event=>event.stopPropagation()}><SpaceBox>
+         <button className="rp-link" onClick={()=>open(child.id,"links")}>订阅链接</button>
+         {(isAdmin||child.userId===w.actorId)&&<Dropdown trigger={["click"]} menu={{items:[
+           {key:"delete",label:"删除子规则",icon:<DeleteOutlined/>,danger:true},
+         ],onClick:()=>void removePlan(child,links)}}>
+           <Button type="text" disabled={saving} aria-label={child.name+" 更多操作"} icon={<MoreOutlined/>}/>
+         </Dropdown>}
+       </SpaceBox></td></tr>}));
     })}</tbody></table></div>{!matchingBases.length&&<Empty description="没有找到匹配的规则"/>}<div className="rp-caption">{w.bases.length} 套基础规则 · {w.plans.length} 条子规则</div>
    </section>:editing?
    <RuleEditor policyProps={policyProps} key={editing.id} open isMaster={master} readOnly={readOnly} busy={saving} value={editing.value} base={editing.base}

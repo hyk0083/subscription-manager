@@ -299,6 +299,32 @@ export class RoutingService {
     return this.workspace(actor);
   }
 
+  async removePlan(actor:AuthUser,id:string,body:any) {
+    const {plans,devices}=await this.editable(actor,body);
+    const plan=plans.find(p=>p.id===id);
+    if(!plan?.userId || (actor.role!=='ADMIN' && actor.id!==plan.userId))
+      throw new ForbiddenException('无权删除该子规则');
+    const userId=plan.userId;
+    const links=devices.filter(d=>d.planId===id);
+    if(links.length && body.deleteLinks!==true)
+      throw new ConflictException('请确认同时删除订阅链接和下载记录');
+    await this.db.$transaction(async tx=>{
+      if(links.length){
+        // DeviceDownload cascades with its device. A changed or unexpected link
+        // must abort the entire operation, including the plan deletion.
+        const removed=await tx.deviceProfile.deleteMany({where:{
+          planId:id,userId,OR:links.map(({id,updatedAt})=>({id,updatedAt})),
+        }});
+        if(removed.count!==links.length)throw new ConflictException('订阅链接已变化，请刷新后重试');
+      }
+      const result=await tx.routingPlan.deleteMany({where:{
+        id,userId,version:plan.version,children:{none:{}},devices:{none:{}},
+      }});
+      if(!result.count)throw new ConflictException('规则或订阅链接已变化，请刷新后重试');
+    });
+    return this.workspace(actor);
+  }
+
   async create(actor:AuthUser,body:any){
     const {plans}=await this.editable(actor,body);
     const base=findBase(plans,body.baseId??DEFAULT_BASE);

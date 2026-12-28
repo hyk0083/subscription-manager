@@ -37,6 +37,9 @@ export class RoutingController {
     return this.routing.removeBase(req.user!,id,body);
   }
   @Post('plans') create(@Req() req: RequestWithUser,@Body() body:any) { return this.routing.create(req.user!,body); }
+  @Delete('plans/:id') removePlan(@Req() req: RequestWithUser,@Param('id') id:string,@Body() body:any) {
+    return this.routing.removePlan(req.user!,id,body);
+  }
   @Put('plans/:id') change(@Req() req: RequestWithUser,@Param('id') id:string,@Body() body:any) {
     return this.routing.save(req.user!,id,body);
   }
