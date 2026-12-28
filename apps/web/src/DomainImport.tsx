@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Button, Checkbox, Input, Pagination, Select, Space, Table, Tag, Typography, Alert } from "antd";
 import { SearchOutlined } from "@ant-design/icons";
-import type { Plan, Workspace } from "./routing-types";
+import { domainModes } from "./domain-rules";
 import { domainChanges, mergedRules, prepareDomains, type DomainEntry, type DomainRow, type DomainSession } from "./domain-merge";
 import "./domain-import.css";
 
@@ -11,7 +11,7 @@ export type { DomainSession };
 
 const { Text } = Typography;
 const PAGE_SIZE = 25;
-const labels = { DOMAIN: "完整域名", "DOMAIN-SUFFIX": "域名后缀" } as Record<string, string>;
+const labels = domainModes;
 const colors = { 新增: "green", 重复: "default", 冲突: "orange" } as const;
 
 const unique = (rows: DomainRow[], key: "source" | "current") => [...new Set(rows.map((row) => row[key]).filter(Boolean))];
@@ -27,10 +27,7 @@ export function DomainImport({ session, back, preview }: { session: DomainSessio
   const [current, setCurrent] = useState("");
   const [batchTarget, setBatchTarget] = useState("");
   const targetMap = useMemo(() => new Map(session.targets.map((target) => [target.key, target])), [session.targets]);
-  const targetOptions = useMemo(() => ["节点组", "指定节点", "内置策略"].map((kind) => ({
-    label: kind,
-    options: session.targets.filter((target) => target.kind === kind).map((target) => ({ value: target.key, label: target.label })),
-  })).filter((group) => group.options.length), [session.targets]);
+  const targetOptions = useMemo(() => session.targets.map((target) => ({ value: target.key, label: target.label })), [session.targets]);
   const filtered = useMemo(() => session.rows.filter((row) =>
     (!query.trim() || row.domain.includes(query.trim().toLowerCase())) &&
     (!status || row.status === status) && (!type || row.type === type) &&
@@ -46,12 +43,12 @@ export function DomainImport({ session, back, preview }: { session: DomainSessio
     refresh();
   };
   const applyBatch = () => {
-    if (!batchTarget) return void setFeedback({type:"warning",text:"请先选择批量处理方式"});
+    if (!batchTarget) return void setFeedback({type:"warning",text:"请先选择引用规则"});
     const rows = selectable.filter((row) => row.selected);
     if (!rows.length) return void setFeedback({type:"warning",text:"当前筛选结果中没有已勾选的规则"});
     rows.forEach((row) => { row.target = batchTarget; if (row.status === "冲突") row.conflictResolved = true; });
     refresh();
-    setFeedback({type:"success",text:`已为 ${rows.length} 条规则指定处理方式`});
+    setFeedback({type:"success",text:`已为 ${rows.length} 个域名指定引用规则`});
   };
   const doPreview = () => {
     try { domainChanges(session); preview(); } catch (error) { setFeedback({type:"error",text:(error as Error).message}); }
@@ -66,13 +63,13 @@ export function DomainImport({ session, back, preview }: { session: DomainSessio
       title: "匹配域名", dataIndex: "domain",
       render: (domain: string, row: DomainRow) => <div className="domain-import-domain"><code>{domain}</code><Text type="secondary">{labels[row.type] || row.type}</Text></div>,
     },
-    { title: "原策略", dataIndex: "source" },
-    { title: "当前处理", dataIndex: "current", render: (value: string) => targetMap.get(value)?.label || "—" },
+    { title: "原配置标记", dataIndex: "source" },
+    { title: "当前引用", dataIndex: "current", render: (value: string) => targetMap.get(value)?.label || "—" },
     { title: "状态", dataIndex: "status", render: (value: DomainRow["status"]) => <Tag color={colors[value]}>{value}</Tag> },
     {
-      title: "导入目标", width: 220,
+      title: "引用规则", width: 220,
       render: (_: unknown, row: DomainRow) => <Select className={row.status === "冲突" && !row.conflictResolved ? "is-unresolved" : ""}
-        disabled={row.status === "重复"} value={row.target || undefined} placeholder="请选择处理方式" showSearch optionFilterProp="label" options={targetOptions}
+        disabled={row.status === "重复"} value={row.target || undefined} placeholder="请选择分流规则" showSearch optionFilterProp="label" options={targetOptions}
         onChange={(value) => { row.target = value; row.selected = true; if (row.status === "冲突") row.conflictResolved = true; refresh(); }} />,
     },
   ];
@@ -82,23 +79,23 @@ export function DomainImport({ session, back, preview }: { session: DomainSessio
   return <div className="domain-import">
     {feedback&&<div role="status" className="domain-import-feedback"><Alert showIcon type={feedback.type} message={feedback.text} closable onClose={()=>setFeedback(undefined)}/></div>}
     <div className="domain-import-summary">
-      <div><b>导入到「{session.plan.name}」</b><p>重复项自动跳过。冲突项需要明确选择新的处理方式，确认后只修改已勾选的规则。</p></div>
+      <div><b>导入到「{session.plan.name}」</b><p>每个域名只选择引用哪条现有分流规则。规则自身决定策略组、节点、直连或拦截。</p></div>
       <Space wrap><Tag>共 {session.rows.length}</Tag><Tag color="green">新增 {session.rows.filter((row) => row.status === "新增").length}</Tag><Tag color="orange">冲突 {session.rows.filter((row) => row.status === "冲突").length}</Tag></Space>
     </div>
     <div className="domain-import-filters">
       <Input prefix={<SearchOutlined />} value={query} placeholder="搜索域名" onChange={(event) => { setQuery(event.target.value.toLowerCase()); setPage(1); }} />
       <Select aria-label="状态" value={status} onChange={resetPage(setStatus)} options={[{ value: "", label: "全部状态" }, ...["新增", "冲突", "重复"].map((value) => ({ value, label: value }))]} />
-      <Select aria-label="规则类型" value={type} onChange={resetPage(setType)} options={[{ value: "", label: "全部类型" }, { value: "DOMAIN", label: "完整域名" }, { value: "DOMAIN-SUFFIX", label: "域名后缀" }]} />
-      <Select aria-label="原策略" value={source} onChange={resetPage(setSource)} options={[{ value: "", label: "全部原策略" }, ...unique(session.rows, "source").map((value) => ({ value, label: value }))]} />
-      <Select aria-label="当前处理" value={current} onChange={resetPage(setCurrent)} options={[{ value: "", label: "全部当前处理" }, ...unique(session.rows, "current").map((value) => ({ value, label: targetMap.get(value)?.label || value }))]} />
+      <Select aria-label="规则类型" value={type} onChange={resetPage(setType)} options={[{ value: "", label: "全部类型" }, { value: "DOMAIN", label: labels.DOMAIN }, { value: "DOMAIN-SUFFIX", label: labels["DOMAIN-SUFFIX"] }]} />
+      <Select aria-label="原配置标记" value={source} onChange={resetPage(setSource)} options={[{ value: "", label: "全部原配置标记" }, ...unique(session.rows, "source").map((value) => ({ value, label: value }))]} />
+      <Select aria-label="当前引用" value={current} onChange={resetPage(setCurrent)} options={[{ value: "", label: "全部当前引用" }, ...unique(session.rows, "current").map((value) => ({ value, label: targetMap.get(value)?.label || value }))]} />
     </div>
     <div className="domain-import-actions">
       <Checkbox checked={allChecked} indeterminate={partlyChecked} onChange={(event) => selectFiltered(event.target.checked)}>选择当前筛选结果</Checkbox>
       <Text type="secondary">当前筛选 {filtered.length} 条，可选择 {selectable.length} 条</Text>
-      <Space className="domain-import-batch" wrap><Select aria-label="批量指定处理方式" value={batchTarget || undefined} placeholder="批量指定处理方式" showSearch optionFilterProp="label" options={targetOptions} onChange={setBatchTarget} /><Button onClick={applyBatch}>应用到筛选内已选项</Button></Space>
+      <Space className="domain-import-batch" wrap><Select aria-label="批量选择引用规则" value={batchTarget || undefined} placeholder="批量选择引用规则" showSearch optionFilterProp="label" options={targetOptions} onChange={setBatchTarget} /><Button onClick={applyBatch}>应用到筛选内已选域名</Button></Space>
     </div>
     <Table rowKey={(row) => `${row.type}:${row.domain}:${row.source}`} columns={columns} dataSource={pageRows} pagination={false} size="small" scroll={{ x: 850, y: 390 }} rowClassName={(row) => row.selected ? "is-selected" : row.status === "重复" ? "is-duplicate" : ""} />
-    <div className="domain-import-bottom"><Text type={unresolved.length ? "danger" : "secondary"}>已选 {chosen.length} 条{unresolved.length ? ` · ${unresolved.length} 条尚未指定或确认处理方式` : chosen.length ? " · 可预览导入" : " · 请勾选要导入的规则"}</Text><Pagination simple current={page} pageSize={PAGE_SIZE} total={filtered.length} onChange={setPage} /></div>
+    <div className="domain-import-bottom"><Text type={unresolved.length ? "danger" : "secondary"}>已选 {chosen.length} 条{unresolved.length ? ` · ${unresolved.length} 条尚未选择或确认引用规则` : chosen.length ? " · 可预览导入" : " · 请勾选要导入的域名"}</Text><Pagination simple current={page} pageSize={PAGE_SIZE} total={filtered.length} onChange={setPage} /></div>
     <div className="domain-import-footer"><Button onClick={back}>返回迁移汇总</Button><Button type="primary" disabled={!chosen.length || Boolean(unresolved.length)} onClick={doPreview}>预览导入</Button></div>
   </div>;
 }

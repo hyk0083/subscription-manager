@@ -62,7 +62,7 @@ export async function parseEdits(db: PrismaService, raw: unknown, previous: Over
     });
     total+=rule.flows?.length ?? 0;
     if(total>50000) reject('单个方案超过 50000 条匹配条件');
-    if(!base && !rule.flows?.length && !rule.refs?.length) reject('请添加域名、匹配条件或引用外部规则');
+    if(!base && !old && !rule.flows?.length && !rule.refs?.length) reject('请添加域名、匹配条件或引用外部规则');
     return rule;
   });
 }

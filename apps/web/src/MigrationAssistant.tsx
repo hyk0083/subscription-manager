@@ -5,6 +5,7 @@ import { DomainImport, mergedRules, prepareDomains, type DomainSession } from ".
 import { migrationFile, parseMigration, type ImportedApp, type ImportedSetting, type ParsedMigration } from "./migration-parse";
 import type { Link, NetworkSettings, Override, Plan, Workspace } from "./routing-types";
 import "./migration-assistant.css";
+import {domainModes} from "./domain-rules";
 
 const { Text, Title } = Typography;
 type Stage = "intro" | "summary" | "domains" | "apps" | "network" | "preview" | "done" | "tutorial";
@@ -118,11 +119,11 @@ export function MigrationAssistant({ workspace, plan, client, link, close, gener
     </div>}
     {stage === "summary" && parsed && domainSession && <div className="migration-stack">
       <div className="migration-metrics"><Statistic title="新增域名" value={domainSession.rows.filter((row) => row.status === "新增").length} /><Statistic title="相同，自动跳过" value={domainSession.rows.filter((row) => row.status === "重复").length} /><Statistic title="策略冲突" value={domainSession.rows.filter((row) => row.status === "冲突").length} /></div>
-      <Button className="migration-route" disabled={!domainSession.rows.length} onClick={() => setStage("domains")}><span><b>导入域名规则</b><small>筛选域名，分配到节点组或具体节点</small></span><Tag>{domainSession.rows.filter((row) => row.selected).length || `查看 ${domainSession.rows.length} 条`}</Tag></Button>
+      <Button className="migration-route" disabled={!domainSession.rows.length} onClick={() => setStage("domains")}><span><b>导入域名规则</b><small>筛选域名，引用已有分流规则</small></span><Tag>{domainSession.rows.filter((row) => row.selected).length || `查看 ${domainSession.rows.length} 条`}</Tag></Button>
       {client && apps.length > 0 && <Button className="migration-route" onClick={() => setStage("apps")}><span><b>分离 App 规则</b><small>另存为设备本地 Module、Override 或清单</small></span><Tag>{apps.filter((item) => item.selected).length} 条</Tag></Button>}
       {client && settings.length > 0 && <Button className="migration-route" onClick={() => setStage("network")}><span><b>沿用网络设置</b><small>只展示与当前链接相关的可识别设置</small></span><Tag>{selectedSettings.length} 项</Tag></Button>}
       {Boolean(parsed.skipped||parsed.duplicates||parsed.conflicts)&&<Text type="secondary">文件内去重 {parsed.duplicates} 条，策略不同的同一匹配项保留首条（{parsed.conflicts} 条），其他跳过 {parsed.skipped} 条。</Text>}
-      <Alert type="info" showIcon message="重复域名自动跳过，冲突域名必须重新指定。无法自动区分个人规则与原订阅规则，请核对后再选择。" />
+      <Alert type="info" showIcon message="重复项自动跳过，冲突项须选择引用规则。策略由分流规则统一维护。无法自动区分个人规则与原订阅规则，请核对后再选择。" />
       <div className="migration-actions"><Button onClick={close}>取消</Button><Button type="primary" disabled={!domainSession.rows.some((row) => row.selected) && !apps.some((item) => item.selected) && !selectedSettings.length} onClick={() => setStage("preview")}>预览变更</Button></div>
     </div>}
     {stage === "domains" && domainSession && <DomainImport session={domainSession} back={() => setStage("summary")} preview={() => setStage("preview")} />}
@@ -134,8 +135,7 @@ export function MigrationAssistant({ workspace, plan, client, link, close, gener
       <div className="migration-actions"><Button icon={<ArrowLeftOutlined />} onClick={() => setStage("summary")}>返回</Button><Button type="primary" onClick={() => setStage("summary")}>完成选择</Button></div></div>}
     {stage === "preview" && domainSession && <div className="migration-stack"><Alert type="info" showIcon message={`只更新「${plan.name}」及当前客户端设置。基础规则和其他用户不受影响。`} />
       <Title level={5}>域名分流 · {domainSession.rows.filter((row) => row.selected && row.status !== "重复").length} 条</Title>
-      <Collapse items={[{ key: "domains", label: "查看已选域名与变更", children: <div className="migration-scroll">{domainSession.rows.filter((row) => row.selected && row.status !== "重复").map((row) => { const labelOf = (key: string) => domainSession.targets.find((target) => target.key === key)?.label || "未收录"; return <div key={`${row.type}-${row.domain}`}>{row.domain} · {row.type === "DOMAIN" ? "精确" : "后缀"} · {labelOf(row.current)} → {labelOf(row.target)}</div>; })}</div> }]} />
-      {domainSession.rows.some((row) => row.selected && row.target.startsWith("node:")) && <Alert type="warning" showIcon message="指定节点不会自动故障转移。节点下线、改名或协议不兼容时需要重新分配。" />}
+      <Collapse items={[{ key: "domains", label: "查看已选域名与变更", children: <div className="migration-scroll">{domainSession.rows.filter((row) => row.selected && row.status !== "重复").map((row) => { const labelOf = (key: string) => domainSession.targets.find((target) => target.key === key)?.label || "未收录"; return <div key={`${row.type}-${row.domain}`}>{row.domain} · {domainModes[row.type]||row.type} · {labelOf(row.current)} → {labelOf(row.target)}</div>; })}</div> }]} />
       {selectedSettings.length > 0 && <><Title level={5}>网络设置 · {selectedSettings.length} 项</Title>{selectedSettings.map((item) => <Text key={`${item.key}-${item.value}`}>{item.label} → {pretty(item.value)}</Text>)}</>}
       {file && <><Title level={5}>独立文件 · {file.name}</Title><pre className="migration-code">{file.body}</pre></>}
       <div className="migration-actions"><Button icon={<ArrowLeftOutlined />} onClick={() => setStage("summary")}>返回修改</Button><Button type="primary" loading={busy} onClick={() => void confirm()}>确认导入</Button></div></div>}

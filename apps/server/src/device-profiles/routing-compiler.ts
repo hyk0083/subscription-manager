@@ -74,7 +74,7 @@ const referenceFlows = (
     warnings.push(`${label}的动态规则源不可用，已使用保存的快照`);
   if (!input.length) warnings.push(`${label}没有可用规则`);
   const excluded = normalizeExclusions(reference.excluded || [], warnings, label);
-  return safeFlows(input, warnings, label).filter((flow) => !excluded.has(excludedKey(flow.domain)));
+  return applyExclusions(safeFlows(input, warnings, label),excluded);
 };
 
 const referenceList = (

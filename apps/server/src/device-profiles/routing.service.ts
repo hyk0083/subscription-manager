@@ -36,7 +36,12 @@ const visibleTo = (actor:AuthUser) => actor.role===UserRole.ADMIN ? {} : { userI
 const json = (input:unknown) => input as Prisma.InputJsonValue;
 const rulesOf = (plan?: RoutingPlan) => (plan?.rules || []) as unknown as Override[];
 const idsOf = (entries:Override[]) => [...new Set(entries.flatMap(r => (r.refs||[]).filter(x=>x.mode==='dynamic').map(x=>x.sourceId)))];
-const publicRules = (plan:RoutingPlan) => rulesOf(plan).map(r=>({...r,refs:r.refs?.map(({snapshot,...ref})=>({...ref,count:snapshot?.length}))}));
+const publicRules = (plan:RoutingPlan, sources:Map<string, Flow[]>) => rulesOf(plan).map(r=>({
+  ...r,refs:r.refs?.map(({snapshot,...ref})=>{
+    const resolved=(ref.mode==="dynamic"?sources.get(ref.sourceId):undefined)??snapshot??[];
+    return {...ref,count:resolved.length,resolved};
+  })
+}));
 type ClientOptions = Partial<Record<DeviceClient,NetworkSettings>>;
 const optionsOf=(p?:RoutingPlan):ClientOptions=>(p?.network??{}) as ClientOptions;
 type Version = {network?:ClientOptions;baseId?:string|null;order?:string[];id:string;createdAt:string;name:string;rules:Override[];fallback:string|null};
@@ -129,14 +134,20 @@ export class RoutingService {
         ...info,url:subscriptionBase()+'/sub/'+d.token,
         compatibility:{output:info.nodes.length,...compat.get(d.id)}};
     });
+    const sourceIds=idsOf(plans.flatMap(p=>rulesOf(p)));
+    const activeSources=new Map<string,Flow[]>();
+    for(let i=0;i<sourceIds.length;i+=128){
+      const batch=await readSources(this.db,sourceIds.slice(i,i+128));
+      for(const [id,flows] of batch)activeSources.set(id,flows);
+    }
     const bases = [master, ...plans.filter(p=>isBase(p) && p.id!==DEFAULT_BASE)].map(p=>({
-      id:p.id, name:p.name, rules:publicRules(p), fallback:p.fallback,
+      id:p.id, name:p.name, rules:publicRules(p,activeSources), fallback:p.fallback,
     }));
     const catalog=policies.map(asPolicy);
     const managed=catalog.map(g=>({...g,usage:ruleUsers(g.name,plans,catalog)}));
     return {managed,revision,actorId:actor.id,bases,users,sources,devices:links,airports:[...airports],regions:[...regions],
-      common:publicRules(master),fallback:master.fallback,plans:plans.filter(p=>p.userId).map(p=>({
-        network:optionsOf(p),id:p.id,baseId:p.baseId??DEFAULT_BASE,name:p.name,userId:p.userId,username:p.user?.username,order:p.groupOrder||[],rules:publicRules(p),fallback:p.fallback
+      common:bases[0].rules,fallback:master.fallback,plans:plans.filter(p=>p.userId).map(p=>({
+        network:optionsOf(p),id:p.id,baseId:p.baseId??DEFAULT_BASE,name:p.name,userId:p.userId,username:p.user?.username,order:p.groupOrder||[],rules:publicRules(p,activeSources),fallback:p.fallback
       }))};
   }
 

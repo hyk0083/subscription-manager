@@ -1,7 +1,8 @@
+import {DomainView} from "./DomainView";
 import {PolicyManager, PolicyDialog, policyChoices} from "./PolicyManager";
 import type {ManagedPolicy,PolicyProps} from "./managed-policy";
 import { MigrationAssistant } from "./MigrationAssistant";
-import { savePlanImport } from "./save-plan-import";
+import { savePlanImport, omitResolved } from "./save-plan-import";
 import { useEffect, useState, useMemo, type ReactNode } from "react";
 import { Alert, Button, Dropdown, Empty, Input, List, Modal, Select, Spin, Switch, Table, Tabs, Tag, Tooltip, message } from "antd";
 import { ApartmentOutlined, AppleFilled, ArrowLeftOutlined, ArrowDownOutlined, ArrowUpOutlined, CheckCircleFilled, CloudOutlined, CopyOutlined, DatabaseOutlined, DeleteOutlined, DesktopOutlined, EyeOutlined, GlobalOutlined, GoogleOutlined, HistoryOutlined, HomeOutlined, LinkOutlined, MobileOutlined, MoreOutlined, PlayCircleFilled, PlusOutlined, ReloadOutlined, RightOutlined, RobotOutlined, SearchOutlined, SendOutlined, SettingOutlined, SwapOutlined, ThunderboltFilled, YoutubeFilled } from "@ant-design/icons";
@@ -13,7 +14,7 @@ import "./routing.css";
 type Props = {isAdmin:boolean; request:RequestFn; onChanged:()=>void; legacy?:ReactNode; renderSettings?:(id:string,done:()=>void,plan:{id:string;userId:string})=>ReactNode};
 type HistoryItem={id:string;createdAt:string;count:number};
 type Group={id:string; value:Override; base?:Rule; name:string;enabled:boolean;action:Action;state:string;size:number};
-type Tab="groups"|"policies"|"links"|"settings";
+type Tab="groups"|"domains"|"policies"|"links"|"settings";
 const uid=()=>globalThis.crypto?.randomUUID?.() || "local-"+Date.now().toString(36)+"-"+Math.random().toString(36).slice(2);
 const methods:Record<string,string>={DIRECT:"直接连接", REJECT:"拦截请求",select:"手动选择",fallback:"故障转移","url-test":"自动测速","load-balance":"负载均衡",policy:"指定策略"};
 const groupIcons:[RegExp,typeof GoogleOutlined,string][]=[
@@ -42,7 +43,8 @@ function rowsOf(base:BasePlan,plan?:Plan):Group[]{
     const base=map.get(id), delta=local.get(id), value=plan?(delta||{id}):base!;
     const except=new Set([...(base?.excluded||[]),...(delta?.excluded||[])].map(s=>s.toLowerCase()));
     const refs=[...(base?.refs||[]),...(delta?.refs||[])];
-    const size=(base?.flows||[]).filter(x=>!except.has(x.domain.toLowerCase())&&!except.has((x.match+"|"+x.domain).toLowerCase())).length+(delta?.flows||[]).length+refs.reduce((n,r)=>n+Math.max(0,(r.count||0)-r.excluded.length),0);
+    const active=(f:{domain:string;match:string})=>!except.has(f.domain.toLowerCase())&&!except.has((f.match+"|"+f.domain).toLowerCase());
+    const size=(base?.flows||[]).filter(active).length+(delta?.flows||[]).filter(x=>base||active(x)).length+refs.reduce((n,r)=>n+(r.resolved?r.resolved.filter(f=>!r.excluded.includes(f.domain)&&!r.excluded.includes(f.match+"|"+f.domain)&&(base&&delta?.refs?.includes(r)||active(f))).length:Math.max(0,(r.count||0)-r.excluded.length)),0);
     const enabled=delta?.enabled??base?.enabled??true;
     const state=!plan?"基础":!base?"新增":!delta?"继承":!enabled?"已停用":"已修改";
     return {id,value,base:plan?base:undefined,enabled,state,name:delta?.name||base?.name||"未命名",action:delta?.action||base?.action||{type:"DIRECT"},size};
@@ -125,7 +127,7 @@ export function RoutingPage({request,isAdmin,onChanged,legacy}:Props){
    if(!w||saving)return;
    setSaving(true);
    try{
-     const next=await request<Workspace>("/routing"+path,{method,headers:{"Content-Type":"application/json"},body:JSON.stringify({...body,revision:w.revision})});
+     const next=await request<Workspace>("/routing"+path,{method,headers:{"Content-Type":"application/json"},body:JSON.stringify({...body,revision:w.revision},omitResolved)});
      setW(next);setError("");done(next);onChanged()
    }catch(e){const msg=(e as Error).message;message.error(msg);setError(msg)}finally{setSaving(false)}
  };
@@ -217,12 +219,12 @@ export function RoutingPage({request,isAdmin,onChanged,legacy}:Props){
    <div className="rp-heading">
      <div className="rp-title">{selected&&<Button icon={<ArrowLeftOutlined/>} aria-label="返回上一级" onClick={back}/>}
        <div><h1>{editing?.name||(!selected?"规则管理":title)}</h1>
-       <p>{!selected?"按基础规则分组。点击箭头展开子规则，点击名称维护分流规则。":editing?title+" · "+(editing.base?"继承自 "+base?.name+" / "+editing.base.name:master?"基础规则":"自定义分流规则"):master?"当前基础规则及其子规则的公共设置":plan?.username+" · 继承自 "+base?.name+" · "+groups.length+" 条分流规则"}</p></div>
+       <p>{!selected?"按基础规则分组。点击箭头展开子规则，点击名称维护规则，也可按域名查看。":editing?title+" · "+(editing.base?"继承自 "+base?.name+" / "+editing.base.name:master?"基础规则":"自定义分流规则"):master?"当前基础规则及其子规则的公共设置":plan?.username+" · 继承自 "+base?.name+" · "+groups.length+" 条分流规则"}</p></div>
      </div>
      <SpaceBox>
        {!selected&&<>{isAdmin&&<Button icon={<PlusOutlined/>} onClick={()=>{setNewBaseName("");setCopyFrom(undefined);setShowNewBase(true)}}>新建基础规则</Button>}<Button type="primary" icon={<PlusOutlined/>} onClick={()=>newChild(w.bases[0].id)}>新建子规则</Button></>}
        {selected&&!editing&&tab==="groups"&&<Button icon={<ReloadOutlined/>} onClick={()=>void policyProps.refresh().catch(e=>message.error(e.message))}>刷新策略组</Button>}
-       {plan&&!editing&&(tab==="groups"||tab==="links")&&<Button onClick={()=>setImporting(true)}>导入分流规则</Button>}
+       {plan&&!editing&&(tab==="groups"||tab==="domains"||tab==="links")&&<Button disabled={dirty} onClick={()=>setImporting(true)}>导入域名</Button>}
        {selected&&!editing&&tab==="groups"&&!readOnly&&<Button type="primary" icon={<PlusOutlined/>} onClick={()=>launch()}>新建分流规则</Button>}
        {editing?.base&&editing.state!=="继承"&&<Button icon={<ReloadOutlined/>} onClick={()=>{if(window.confirm("恢复这个分流规则的基础规则设置，放弃本组的个人修改？"))void reset(editing.id)}} disabled={saving}>恢复继承</Button>}
      </SpaceBox>
@@ -281,7 +283,14 @@ export function RoutingPage({request,isAdmin,onChanged,legacy}:Props){
    <RuleEditor policyProps={policyProps} key={editing.id} open isMaster={master} readOnly={readOnly} busy={saving} value={editing.value} base={editing.base}
      peers={own.filter(r=>r.id!==editing.id).map(r=>({...r,name:r.name||base?.rules.find(c=>c.id===r.id)?.name}))} workspace={{...w,common:base?.rules||[],fallback:base?.fallback??null}} devices={devices} request={request} onDirty={setDirty} onClose={back} onSave={rule=>void updateGroup(rule)} />
    :<>
-    <Tabs activeKey={tab} onChange={k=>{clear();setTab(k as Tab)}} items={[{key:"groups",label:"分流规则"},{key:"policies",label:"策略组"},...(!master?[{key:"links",label:"订阅链接"}]:[]),{key:"settings",label:"基础设置"}]}/>
+    <Tabs activeKey={tab} onChange={k=>{if(dirty&&!window.confirm("放弃当前行的修改？"))return;clear();setTab(k as Tab)}} items={[{key:"groups",label:"分流规则"},{key:"domains",label:"域名视图"},{key:"policies",label:"策略组"},...(!master?[{key:"links",label:"订阅链接"}]:[]),{key:"settings",label:"基础设置"}]}/>
+    {tab==="domains"&&base&&<DomainView key={selected} base={base} plan={plan} readOnly={readOnly} onDirty={setDirty}
+      save={async rules=>{
+        if(readOnly)throw new Error("基础规则只读");
+        const target=plan??base;
+        const next=await savePlanImport(request,w,target,rules,"");
+        setW(next);setError("");onChanged();
+      }}/>}
     {tab==="policies"&&<PolicyManager {...policyProps}/>}
     {tab==="groups"&&<>
      {readOnly&&<Alert className="rp-alert" showIcon type="info" message="基础规则只读。请在自己的子规则中修改继承的分流规则。"/>}

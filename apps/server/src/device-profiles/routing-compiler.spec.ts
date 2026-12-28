@@ -114,3 +114,11 @@ describe("compileRules", () => {
     expect(Date.now() - started).toBeLessThan(2_000);
   });
 });
+
+it("moves only the selected match from a static reference without copying or editing its source",()=>{
+ const entry=master({flows:[],refs:[{id:"s",sourceId:"lib",mode:"static",excluded:["DOMAIN|a.example"],snapshot:[
+  {match:"DOMAIN",domain:"a.example"},{match:"DOMAIN-SUFFIX",domain:"a.example"}]}]});
+ const result=compileRules([entry],[{id:"personal",name:"Personal",action:{type:"DIRECT"},flows:[{match:"DOMAIN",domain:"a.example"}]}],new Map());
+ expect(result.conflicts).toEqual([]);
+ expect(result.rows.map(r=>[r.match,r.policy])).toEqual([["DOMAIN","DIRECT"],["DOMAIN-SUFFIX","Proxies"]]);
+});
