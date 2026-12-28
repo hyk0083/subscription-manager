@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Checkbox, Input, Modal, Pagination, Radio, Select, Space, Switch, Tag, Typography, message } from "antd";
 import { DeleteOutlined, EditOutlined, LinkOutlined, PlusOutlined, ReloadOutlined, SearchOutlined, SyncOutlined } from "@ant-design/icons";
-import type { Action, Flow, Link, Override, Reference, RequestFn, Rule, Workspace } from "./routing-types";
+import type { Action, Flow, ClientCatalog, Override, Reference, RequestFn, Rule, Workspace } from "./routing-types";
 import type { ManagedPolicy, PolicyProps } from "./managed-policy";
 import { PolicyDialog, policyChoices } from "./PolicyManager";
 import "./rule-editor.css";
 import {domainKey,domainModes} from "./domain-rules";
 
 const { Text, Title } = Typography;
-type Props={open:boolean;value:Override;base?:Rule;peers:Array<Rule|Override>;workspace:Workspace;devices:Link[];request:RequestFn;policyProps:PolicyProps;onClose:()=>void;onSave:(rule:Override)=>void;isMaster?:boolean;readOnly?:boolean;busy?:boolean;onRestore?:()=>void;onDirty?:(dirty:boolean)=>void};
+type Props={open:boolean;value:Override;base?:Rule;peers:Array<Rule|Override>;workspace:Workspace;devices:ClientCatalog[];request:RequestFn;policyProps:PolicyProps;onClose:()=>void;onSave:(rule:Override)=>void;isMaster?:boolean;readOnly?:boolean;busy?:boolean;onRestore?:()=>void;onDirty?:(dirty:boolean)=>void};
 type MatchMeta={value:string;label:string;category:"域名"|"IP 与地区"|"高级";example:string;help:string;special?:string;noResolve?:boolean};
 const matches:MatchMeta[]=[
  {value:"DOMAIN",label:"精确域名",category:"域名",example:"www.example.com",help:"只匹配完整域名。"},
@@ -36,13 +36,13 @@ const flowKey=(f:Flow)=>domainKey(f.match,f.domain);
 const flowLabel=(f:Flow)=>`${f.match},${f.domain}${f.noResolve?",no-resolve":""}`;
 const defaultAction=():Action=>({type:"policy"});
 const newRef=():Reference=>({sourceId:"",mode:"dynamic",excluded:[]});
-const common=(devices:Link[],field:"policies"|"nodes")=>!devices.length?[]:devices.slice(1).reduce((a,d)=>a.filter(x=>d[field].includes(x)),[...devices[0][field]]);
+const common=(devices:ClientCatalog[],field:"policies"|"nodes")=>!devices.length?[]:devices.slice(1).reduce((a,d)=>a.filter(x=>d[field].includes(x)),[...devices[0][field]]);
 const embedded=(a:Action)=>["select","url-test","fallback","load-balance"].includes(a.type)&&!(a.type==="select"&&a.members?.length===1&&!a.airports?.length&&!a.regions?.length&&!a.excludedMembers?.length);
 type ActionMode="policy"|"fixed-node"|"DIRECT"|"REJECT"|"embedded";
 const modeOf=(a:Action,nodes:string[]):ActionMode=>a.type==="policy"||a.type==="DIRECT"||a.type==="REJECT"?a.type:a.type==="select"&&a.members?.length===1&&nodes.includes(a.members[0])&&!a.airports?.length&&!a.regions?.length?"fixed-node":"embedded";
 const same=(a?:Action,b?:Action)=>JSON.stringify(a||null)===JSON.stringify(b||null);
 const valid=(type:string,v:string)=>{const s=v.trim();if(!s||/[\x00-\x1f]/.test(s))return false;if(["DOMAIN","DOMAIN-SUFFIX"].includes(type))return /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{1,63}$/i.test(s);if(type==="DOMAIN-KEYWORD")return !/[\s,/:]/.test(s);if(type==="DOMAIN-WILDCARD")return /^[a-z0-9.*?-]+$/i.test(s)&&/[?*]/.test(s);if(type==="IP")return /^(?:\d{1,3}\.){3}\d{1,3}$/.test(s)||/^[a-f0-9:]+$/i.test(s);if(type==="IP-CIDR")return /^(?:\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/.test(s);if(type==="SRC-IP-CIDR"&&!s.includes("/"))return /^[a-f0-9:.]+$/i.test(s);if(type==="IP-CIDR6"||type==="SRC-IP-CIDR")return /^[a-f0-9:.]+\/\d{1,3}$/i.test(s);if(type==="GEOIP")return /^(?:[a-z]{2}|LAN|PRIVATE)$/i.test(s);if(type==="IP-ASN")return /^\d{1,10}$/.test(s);if(["DST-PORT","SRC-PORT"].includes(type))return /^\d+$/.test(s)&&+s>0&&+s<=65535;if(type==="NETWORK")return /^(?:TCP|UDP)$/i.test(s);if(type==="DOMAIN-REGEX"){try{new RegExp(s);return true}catch{return false}}if(type==="LOGIC")return /^(?:AND|OR|NOT),\(\(.+\)\)$/i.test(s);return !/[\s,/:]/.test(s)};
-const matchCompatibility=(type:string,devices:Link[])=>{
+const matchCompatibility=(type:string,devices:ClientCatalog[])=>{
  const names=[...new Set(devices.map(device=>device.client))];
  const shadow=new Set(["DOMAIN","DOMAIN-SUFFIX","DOMAIN-KEYWORD","IP-CIDR","IP-CIDR6","GEOIP"]);
  const surgeBlocked=new Set(["GEOSITE","DOMAIN-REGEX"]);

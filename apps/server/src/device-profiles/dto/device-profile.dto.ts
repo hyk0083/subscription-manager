@@ -57,3 +57,9 @@ export class UpdateOwnDeviceRulesDto {
   @Type(() => DeviceRuleDto)
   rules!: DeviceRuleDto[];
 }
+
+export class SaveClientTemplateDto extends DeviceSourcesDto {
+  @IsString() @MinLength(1) userId!: string;
+  @IsEnum(DeviceClient) client!: DeviceClient;
+  @IsString() @MinLength(1) @MaxLength(2_000_000) template!: string;
+}

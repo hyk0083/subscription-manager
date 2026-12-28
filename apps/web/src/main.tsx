@@ -129,6 +129,12 @@ type DeviceProfile = {
   sourceGroups?: Array<{ airportId: string; group: string }>;
   updatedAt: string;
 };
+type ReusableClientTemplate = {
+  userId: string;
+  client: DeviceClient;
+  updatedAt: string;
+  sourceGroups?: Array<{ airportId: string; group: string }>;
+};
 type User = {
   id: string;
   username: string;
@@ -903,7 +909,7 @@ function Console({ user, onLogout, onRoleChange }: { user: User; onLogout: () =>
             />
           )}
           {page === "rules" && <RoutingPage publishedReview={publishedReview} impacts={impacts} isAdmin={isAdmin} request={request} onChanged={refresh} legacy={isAdmin ? <RuleSetsView /> : undefined} renderSettings={isAdmin ? renderDeviceSettings : undefined} />}
-          {page === "settings" && <><SettingsView />{isAdmin && <TemplateTools renderEditor={renderDeviceSettings}/>}{isAdmin && <LegacySubscriptionsTool traditional={<SubscriptionsView items={subscriptions.filter((item) => !item.client)} users={users} isAdmin loading={loading} statsFor={subscriptionStats} onCopy={copy} onRefresh={refresh} onEdit={(item, tab = "basic") => { setEditSubscriptionTab(tab); setEditSubscription(item); }} onViewNodes={() => undefined} onManageRules={() => setPage("rules")} />} onCreateNodePool={() => setNodePoolCreateOpen(true)} onUpload={() => setUploadOpen(true)} />}</>}
+          {page === "settings" && <><SettingsView />{isAdmin && <TemplateTools users={users} airports={airports} renderEditor={renderDeviceSettings}/>}{isAdmin && <LegacySubscriptionsTool traditional={<SubscriptionsView items={subscriptions.filter((item) => !item.client)} users={users} isAdmin loading={loading} statsFor={subscriptionStats} onCopy={copy} onRefresh={refresh} onEdit={(item, tab = "basic") => { setEditSubscriptionTab(tab); setEditSubscription(item); }} onViewNodes={() => undefined} onManageRules={() => setPage("rules")} />} onCreateNodePool={() => setNodePoolCreateOpen(true)} onUpload={() => setUploadOpen(true)} />}</>}
         </Content>
       </Layout>
       <UploadSubscription
@@ -1438,20 +1444,50 @@ const copyDeviceCredential = async (url: string, deviceName: string) => {
   });
 };
 
-function TemplateTools({renderEditor}:{renderEditor:(id:string,done:()=>void,plan:{id:string;userId:string})=>ReactNode}) {
+function TemplateTools({renderEditor,users,airports}:{
+  renderEditor:(id:string,done:()=>void,plan:{id:string;userId:string})=>ReactNode;
+  users:User[];
+  airports:Airport[];
+}) {
   const [data,setData]=useState<import("./routing-types").Workspace>();
+  const [templates,setTemplates]=useState<ReusableClientTemplate[]>([]);
+  const [selectedUser,setSelectedUser]=useState<string>();
   const [selected,setSelected]=useState<string>();
   const [editing,setEditing]=useState<string>();
-  const load=()=>request<import("./routing-types").Workspace>("/routing")
-    .then(setData).catch(e=>message.error(e.message));
+  const [templateClient,setTemplateClient]=useState<DeviceClient>();
+  const load=()=>Promise.all([
+    request<import("./routing-types").Workspace>("/routing"),
+    request<ReusableClientTemplate[]>("/devices/templates"),
+  ]).then(([workspace,nextTemplates])=>{
+    setData(workspace);setTemplates(nextTemplates);
+    const eligible=users.filter(user=>user.status==="ACTIVE");
+    setSelectedUser(current=>current&&eligible.some(user=>user.id===current)?current:eligible[0]?.id);
+  }).catch(e=>message.error(e.message));
   const plan=data?.plans.find(p=>p.id===selected);
   const links=data?.devices.filter(d=>d.planId===selected)??[];
+  const userTemplates=templates.filter(template=>template.userId===selectedUser);
   return <Collapse style={{marginBlock:16}} onChange={keys=>{if(keys.length)void load()}}
     items={[{key:"templates",label:"客户端模板管理（管理员）",children:<Space direction="vertical" style={{width:"100%"}}>
-      <Text type="secondary">仅用于维护原始配置和机场绑定。添加模板会在选定子规则下创建一条停用的链接。</Text>
+      <Alert type="info" showIcon message="可复用基础模板与订阅链接分开维护"
+        description="基础模板按用户和客户端保存，仅在生成该客户端链接时复制。保存模板不会创建、更新或启用任何订阅链接。模板内容属于敏感配置，平台不会回显。"/>
+      <Space wrap><Select showSearch optionFilterProp="label" style={{width:290}} placeholder="选择用户" value={selectedUser} onChange={value=>{setSelectedUser(value);setTemplateClient(undefined)}}
+        options={users.filter(user=>user.status==="ACTIVE").map(user=>({label:user.username,value:user.id}))}/></Space>
+      {selectedUser&&<List bordered dataSource={Object.entries(deviceClientLabels)} renderItem={([client,label])=>{
+        const saved=userTemplates.find(template=>template.client===client);
+        return <List.Item actions={[<Button key="template" onClick={()=>setTemplateClient(client as DeviceClient)}>{saved?"替换基础模板":"添加基础模板"}</Button>]}>
+          <Space wrap><Text strong>{label}</Text>{saved?<Tag color="success">已配置</Tag>:<Tag>未配置</Tag>}
+            {saved&&<Text type="secondary">更新于 {formatDate(saved.updatedAt)} · {saved.sourceGroups?.length||0} 个机场绑定</Text>}</Space>
+        </List.Item>;
+      }}/>}
+      {selectedUser&&templateClient&&<DeviceProfileEditor
+        plan={{id:"",userId:selectedUser}} open item={null} users={[]} airports={airports}
+        reusable={{client:templateClient,sourceGroups:userTemplates.find(template=>template.client===templateClient)?.sourceGroups||[]}}
+        onClose={()=>setTemplateClient(undefined)} onSaved={()=>{setTemplateClient(undefined);void load()}}/>}
+      <Divider>具体订阅链接模板</Divider>
+      <Text type="secondary">用于私有两跳或某条链接的特殊模板。这里的修改只影响所选链接。新建自定义配置仍会创建一条停用链接。</Text>
       <Space wrap><Select showSearch optionFilterProp="label" style={{width:290}} placeholder="按用户、子规则选择" value={selected} onChange={setSelected}
         options={data?.plans.map(p=>({label:p.username+" · "+p.name,value:p.id}))}/>
-        <Button disabled={!plan} onClick={()=>setEditing("")}>添加模板</Button></Space>
+        <Button disabled={!plan} onClick={()=>setEditing("")}>创建私有 / 自定义链接</Button></Space>
       {plan&&<List dataSource={links} renderItem={d=><List.Item actions={[<Button key="edit" onClick={()=>setEditing(d.id)}>编辑模板</Button>]}>
         {deviceClientLabels[d.client as DeviceClient]} · {d.name}（{d.enabled?"已启用":"已停用"}）</List.Item>}/>}
       {plan&&editing!==undefined&&renderEditor(editing,()=>{setEditing(undefined);void load()},plan)}
@@ -1464,6 +1500,7 @@ function DeviceProfileEditor({
   item,
   users,
   airports,
+  reusable,
   onClose,
   onSaved,
 }: {
@@ -1472,6 +1509,7 @@ function DeviceProfileEditor({
   item: DeviceProfile | null;
   users: User[];
   airports: Airport[];
+  reusable?: {client:DeviceClient;sourceGroups:Array<{airportId:string;group:string}>};
   onClose: () => void;
   onSaved: () => void;
 }) {
@@ -1479,22 +1517,23 @@ function DeviceProfileEditor({
 
   const [saving, setSaving] = useState(false);
   const editing = Boolean(item);
+  const reusableOnly = Boolean(reusable);
   useEffect(() => {
     if (!open) return;
     form.setFieldsValue({
       userId: item?.userId ?? plan.userId,
       name: item?.name,
-      client: item?.client,
+      client: item?.client ?? reusable?.client,
       template: undefined,
       enabled: item?.enabled ?? false,
 
-      sourceGroups: item?.sourceGroups || [],
+      sourceGroups: item?.sourceGroups || reusable?.sourceGroups || [],
     });
-  }, [open, item, form, plan.userId]);
+  }, [open, item, form, plan.userId, reusable]);
   const submit = async () => {
     const values = await form.validateFields();
     const payload: Record<string, unknown> = {};
-    payload.name = values.name.trim();
+    if (!reusableOnly) payload.name = values.name.trim();
     if (editing) payload.enabled = Boolean(values.enabled);
 
     if (values.template?.trim()) payload.template = values.template;
@@ -1502,7 +1541,10 @@ function DeviceProfileEditor({
       airportId: binding.airportId,
       group: binding.group.trim(),
     }));
-    if (!editing) {
+    if (reusableOnly) {
+      payload.userId = plan.userId;
+      payload.client = reusable!.client;
+    } else if (!editing) {
       payload.userId = plan.userId;
       payload.planId = plan.id;
       payload.client = values.client;
@@ -1510,12 +1552,12 @@ function DeviceProfileEditor({
     }
     setSaving(true);
     try {
-      await request(editing ? `/devices/${item!.id}` : "/devices", {
-        method: editing ? "PATCH" : "POST",
+      await request(reusableOnly ? "/devices/templates" : editing ? `/devices/${item!.id}` : "/devices", {
+        method: reusableOnly ? "PUT" : editing ? "PATCH" : "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
       });
-      message.success(editing ? "设备配置已更新" : "设备配置已创建，默认保持停用");
+      message.success(reusableOnly ? "可复用基础模板已保存，现有链接未改变" : editing ? "设备配置已更新" : "设备配置已创建，默认保持停用");
       onSaved();
     } catch (error) {
       message.error((error as Error).message);
@@ -1527,8 +1569,8 @@ function DeviceProfileEditor({
     <Modal
       open={open}
       width={760}
-      title={editing ? `编辑设备 · ${item?.name}` : "创建设备配置"}
-      okText={editing ? "保存配置" : "创建草稿"}
+      title={reusableOnly ? `设置基础模板 · ${deviceClientLabels[reusable!.client]}` : editing ? `编辑设备 · ${item?.name}` : "创建设备配置"}
+      okText={reusableOnly ? "保存基础模板" : editing ? "保存配置" : "创建草稿"}
       cancelText="取消"
       confirmLoading={saving}
       onCancel={onClose}
@@ -1538,13 +1580,13 @@ function DeviceProfileEditor({
       <Alert
         type="warning"
         showIcon
-        message="设备链接等同访问凭证"
-        description="请为每台设备使用独立链接。链接泄露后可单独轮换，不会影响其他设备。"
+        message={reusableOnly?"基础模板不会创建订阅链接":"设备链接等同访问凭证"}
+        description={reusableOnly?"保存后仅供这个用户生成对应客户端链接。现有链接和配置不会自动变更，私有两跳模板不能保存为可复用模板。":"请为每台设备使用独立链接。链接泄露后可单独轮换，不会影响其他设备。"}
         style={{ marginBottom: 18 }}
       />
       <Form form={form} layout="vertical" requiredMark={false}>
           <Row gutter={16}>
-            {!editing && (
+            {!editing && !reusableOnly && (
               <Col xs={24} md={12}>
                 <Form.Item name="userId" label="所属用户" rules={[{ required: true, message: "请选择用户" }]}>
                   <Select
@@ -1554,12 +1596,12 @@ function DeviceProfileEditor({
                 </Form.Item>
               </Col>
             )}
-            <Col xs={24} md={editing ? 24 : 12}>
+            {!reusableOnly&&<Col xs={24} md={editing ? 24 : 12}>
               <Form.Item name="name" label="设备名称" rules={[{ required: true, message: "请输入设备名称" }]}>
                 <Input placeholder="例如 家庭路由器" />
               </Form.Item>
-            </Col>
-            {!editing && (
+            </Col>}
+            {!editing && !reusableOnly && (
               <Col xs={24} md={12}>
                 <Form.Item name="client" label="客户端" rules={[{ required: true, message: "请选择客户端" }]}>
                   <Select
@@ -1570,7 +1612,7 @@ function DeviceProfileEditor({
                 </Form.Item>
               </Col>
             )}
-            {editing && (
+            {editing && !reusableOnly && (
               <Col xs={24} md={12}>
                 <Form.Item name="enabled" valuePropName="checked" label="分发状态">
                   <Checkbox>允许通过设备链接下载</Checkbox>
@@ -1580,9 +1622,9 @@ function DeviceProfileEditor({
           </Row>
           <Form.Item
             name="template"
-            label={editing ? "替换客户端模板（可选）" : "客户端模板"}
+            label={reusableOnly?"可复用基础模板":editing ? "替换客户端模板（可选）" : "客户端模板"}
             rules={editing ? [] : [{ required: true, message: "请上传或粘贴客户端模板" }]}
-            extra={editing ? "模板属于敏感配置，平台不会回显。留空表示保留现有模板。" : "模板可以包含节点、策略组及客户端基础设置。"}
+            extra={reusableOnly?"必须重新上传或粘贴完整模板。平台只返回已配置状态，不会回显敏感内容。":editing ? "模板属于敏感配置，平台不会回显。留空表示保留现有模板。" : "模板可以包含节点、策略组及客户端基础设置。"}
           >
             <Input.TextArea rows={6} placeholder="上传配置文件，或在这里粘贴模板内容" />
           </Form.Item>
@@ -1619,7 +1661,7 @@ function DeviceProfileEditor({
                             showSearch
                             optionFilterProp="label"
                             placeholder="选择启用的机场"
-                            options={airports.filter((airport) => !airport.deletedAt && (airport.status === "ACTIVE" || item?.sourceGroups?.some(binding => binding.airportId === airport.id))).map((airport) => ({ value: airport.id, label: airport.status === "ACTIVE" ? airport.name : airport.name + "（保留上次配置）" }))}
+                            options={airports.filter((airport) => !airport.deletedAt && (airport.status === "ACTIVE" || item?.sourceGroups?.some(binding => binding.airportId === airport.id) || reusable?.sourceGroups.some(binding => binding.airportId === airport.id))).map((airport) => ({ value: airport.id, label: airport.status === "ACTIVE" ? airport.name : airport.name + "（保留上次配置）" }))}
                           />
                         </Form.Item>
                       </Col>

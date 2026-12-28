@@ -45,12 +45,11 @@ export function MigrationAssistant({ workspace, plan, client, link, close, gener
   const clientName = client ? labels[client] || client : "域名规则";
   const policyOptions = useMemo(() => {
     if (!client) return [];
-    const exact = workspace.devices.filter((item) => item.username === plan.username && item.client === client);
-    const compatible = exact.filter(item=>item.reusable);
-    const candidates = link ? [link] : compatible.length ? compatible :
-      workspace.devices.filter(item=>item.username===plan.username && item.reusable && !client.startsWith("SURGE") && ["STASH","SHADOWROCKET","CLASH_VERGE"].includes(item.client));
+    const candidates = link ? [link] : (workspace.clientTemplates || []).filter(
+      item => item.userId===plan.userId && item.client===client,
+    );
     return [...new Set(["DIRECT","REJECT", ...candidates.flatMap((item) => [...item.policies, ...item.nodes])])].map((value) => ({ value, label: value }));
-  }, [client, link, plan.username, workspace.devices]);
+  }, [client, link, plan.userId, workspace.clientTemplates]);
   const file = client ? migrationFile(client, apps, settings) : undefined;
   const selectedSettings = settings.filter((item) => item.selected);
 

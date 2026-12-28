@@ -9,9 +9,10 @@ export type Override = {id:string;name?:string;enabled?:boolean;flows?:Flow[];re
 export type DownloadStatus="SENT"|"NOT_MODIFIED"|"FAILED"|"INTERRUPTED"|"VERIFIED";
 export type DownloadEvent={id:string;createdAt:string;status:DownloadStatus;httpStatus:number;agent:string;bytes:number;version:string|null;nodes:number|null;groups:number|null;rules:number|null;isCurrent:boolean|null};
 export type LinkUsage={total:number;success:number;latest:DownloadEvent|null};
-export type Link = {network?:NetworkSettings;reusable:boolean;usage?:LinkUsage;nodeInfo?:{name:string;region:string;airport:string;protocol:string}[];groupInfo?:Record<string,{type:string;members:string[];interval?:number;tolerance?:number}>;compatibility?:{output:number; skipped:{protocol:string;count:number}[];warnings:string[]};id:string;name:string;client:string;username:string;enabled:boolean;planId:string|null;policies:string[];nodes:string[];fallback:string;url:string};
+export type Link = {network?:NetworkSettings;usage?:LinkUsage;nodeInfo?:{name:string;region:string;airport:string;protocol:string}[];groupInfo?:Record<string,{type:string;members:string[];interval?:number;tolerance?:number}>;compatibility?:{output:number; skipped:{protocol:string;count:number}[];warnings:string[]};id:string;name:string;client:string;username:string;enabled:boolean;planId:string|null;policies:string[];nodes:string[];fallback:string;url:string};
 export type BasePlan = {id:string;name:string;rules:Rule[];fallback:string|null};
 export type Plan = {network?:Record<string,NetworkSettings>;baseId:string;order?:string[];id:string;name:string;userId:string;username:string;rules:Override[];fallback?:string|null};
-export type Workspace = {managed?:ManagedPolicy[];actorId:string;bases:BasePlan[];revision:string;common:Rule[];fallback:string|null;plans:Plan[];devices:Link[];sources:Source[];airports:string[];regions:string[];users:{id:string;username:string}[]};
+export type ClientCatalog = Pick<Link,"client"|"nodes"|"policies"|"nodeInfo"|"groupInfo"|"fallback">;
+export type Workspace = {clientTemplates?:(ClientCatalog & {userId:string})[];managed?:ManagedPolicy[];actorId:string;bases:BasePlan[];revision:string;common:Rule[];fallback:string|null;plans:Plan[];devices:Link[];sources:Source[];airports:string[];regions:string[];users:{id:string;username:string}[]};
 export type RequestFn=<T>(path:string,options?:RequestInit)=>Promise<T>;
 export type Preview={rows:{match:string;domain:string;policy:string;origin:string;shadowed?:boolean}[];fallback:string};

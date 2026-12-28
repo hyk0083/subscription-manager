@@ -7,6 +7,7 @@ const child = { ...master,id:"child",userId:user.id,user:{username:user.username
 const profile={id:"mac",userId:user.id,user:child.user,enabled:true,planId:"child",updatedAt:new Date(),client:"SURGE_MAC",name:"Laptop",templateCiphertext:"example",token:"a".repeat(43)};
 function fixture(){
  const db={
+  clientTemplate:{findMany:jest.fn().mockResolvedValue([])},
   managedPolicyGroup:{findMany:jest.fn().mockResolvedValue([])},
   deviceDownload:{groupBy:jest.fn().mockResolvedValue([])},
   domainRuleList:{findUnique:jest.fn().mockResolvedValue(null)},
@@ -137,4 +138,18 @@ it("deletes only confirmed links of the same owner before deleting the child",as
   tx.deviceProfile.deleteMany.mockResolvedValue({count:0});
   await expect(service.removePlan(user,"child",{revision,deleteLinks:true})).rejects.toThrow(ConflictException);
   expect(tx.routingPlan.deleteMany).toHaveBeenCalledTimes(1);
+});
+
+
+it("offers template metadata without exposing secrets or creating a device",async()=>{
+ const {db,service}=fixture();
+ db.deviceProfile.findMany.mockResolvedValue([]);
+ db.clientTemplate.findMany.mockResolvedValue([{...profile,templateCiphertext:"secret"}]);
+ const workspace=await service.workspace(user);
+ expect(workspace.devices).toEqual([]);
+ expect(workspace.clientTemplates[0]).toMatchObject({userId:"owner",client:"SURGE_MAC",policies:["DIRECT","REJECT"],nodes:[]});
+ expect(workspace.clientTemplates[0]).not.toHaveProperty("templateCiphertext");
+ expect(workspace.clientTemplates[0]).not.toHaveProperty("token");
+ expect(db.clientTemplate.findMany).toHaveBeenCalledWith(expect.objectContaining({where:{userId:user.id}}));
+ await expect(service.generate(user,"child",{revision:workspace.revision,clients:["SURGE_IOS"]})).rejects.toThrow("基础模板");
 });

@@ -74,6 +74,7 @@ enum RuleSetKind {
 }
 
 model User {
+  clientTemplates ClientTemplate[]
   managedPolicies ManagedPolicyGroup[]
   id                      String                   @id @default(cuid())
   username                String                   @unique
@@ -438,4 +439,16 @@ model ManagedPolicyGroup {
   config Json
   version Int @default(1)
   @@unique([ownerId,name])
+}
+
+model ClientTemplate {
+  userId String
+  user User @relation(fields:[userId], references:[id], onDelete:Cascade)
+  client DeviceClient
+  templateCiphertext String
+  sourceGroups Json?
+  enableVless Boolean @default(false)
+  updatedAt DateTime @updatedAt
+
+  @@id([userId,client])
 }

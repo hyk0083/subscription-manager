@@ -1,10 +1,10 @@
-import { Body, Controller, Get, Param, Patch, Post, Req, UseGuards } from "@nestjs/common";
+import { Body, Controller, Get, Param, Patch, Post, Put, Req, UseGuards } from "@nestjs/common";
 import { UserRole } from "@prisma/client";
 import { RequestWithUser } from "../auth/auth.types";
 import { JwtGuard } from "../auth/jwt.guard";
 import { Roles } from "../auth/roles.decorator";
 import {
-  CreateDeviceProfileDto,
+  CreateDeviceProfileDto, SaveClientTemplateDto,
   UpdateDeviceProfileDto,
 } from "./dto/device-profile.dto";
 import { DeviceProfilesService } from "./device-profiles.service";
@@ -18,6 +18,12 @@ export class DeviceProfilesController {
   list(@Req() req: RequestWithUser) {
     return this.devices.list(req.user!);
   }
+
+  @Get("templates") @Roles(UserRole.ADMIN)
+  templates() { return this.devices.templates(); }
+
+  @Put("templates") @Roles(UserRole.ADMIN)
+  saveTemplate(@Body() dto:SaveClientTemplateDto) { return this.devices.saveTemplate(dto); }
 
   @Get(":id/usage")
   usage(@Param("id") id: string, @Req() req: RequestWithUser) {

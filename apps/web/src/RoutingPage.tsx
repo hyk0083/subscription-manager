@@ -6,7 +6,7 @@ import { savePlanImport, omitResolved } from "./save-plan-import";
 import { useEffect, useState, useMemo, type ReactNode } from "react";
 import { Alert, Button, Dropdown, Empty, Input, List, Modal, Select, Spin, Switch, Table, Tabs, Tag, Tooltip, message } from "antd";
 import { ApartmentOutlined, AppleFilled, ArrowLeftOutlined, ArrowDownOutlined, ArrowUpOutlined, CheckCircleFilled, CloudOutlined, CopyOutlined, DatabaseOutlined, DeleteOutlined, DesktopOutlined, EyeOutlined, GlobalOutlined, GoogleOutlined, HistoryOutlined, HomeOutlined, LinkOutlined, MobileOutlined, MoreOutlined, PlayCircleFilled, PlusOutlined, ReloadOutlined, RightOutlined, RobotOutlined, SearchOutlined, SendOutlined, SettingOutlined, SwapOutlined, ThunderboltFilled, WarningFilled, YoutubeFilled } from "@ant-design/icons";
-import type { Action, BasePlan, Link, Override, Plan, Preview, RequestFn, Rule, Workspace } from "./routing-types";
+import type { Action, BasePlan, ClientCatalog, Link, Override, Plan, Preview, RequestFn, Rule, Workspace } from "./routing-types";
 import type { NodeImpact } from "./NodeChanges";
 import { RuleEditor } from "./RuleEditor";
 import { PlanLinks } from "./PlanLinks";
@@ -51,7 +51,7 @@ function rowsOf(base:BasePlan,plan?:Plan):Group[]{
     return {id,value,base:plan?base:undefined,enabled,state,name:delta?.name||base?.name||"未命名",action:delta?.action||base?.action||{type:"DIRECT"},size};
   });
 }
-function groupStats(g:Group,devices:Link[]){
+function groupStats(g:Group,devices:ClientCatalog[]){
   const a=g.action;
   if(a.type==="DIRECT"||a.type==="REJECT")return {method:methods[a.type],count:"—"};
   if(a.type==="select"&&a.members?.length===1&&!a.airports?.length&&!a.regions?.length&&devices.some(d=>d.nodes.includes(a.members![0]))) return {method:"指定节点",count:1};
@@ -75,11 +75,11 @@ const linkSet=(w:Workspace,plan:Plan|undefined,base?:BasePlan)=> {
   if(!plan&&base){
     const childIds=new Set(w.plans.filter(p=>p.baseId===base.id).map(p=>p.id));
     const scoped=w.devices.filter(d=>childIds.has(d.planId||"")||(base.id===w.bases[0]?.id&&!d.planId));
-    return scoped.length?scoped:w.devices.filter(device=>device.enabled);
+    return scoped.length?scoped:w.clientTemplates||[];
   }
   if(!plan)return [];
   const assigned=w.devices.filter(d=>d.planId===plan.id);
-  return assigned.length?assigned:w.devices.filter(d=>d.username===plan.username&&d.enabled);
+  return assigned.length?assigned:(w.clientTemplates||[]).filter(t=>t.userId===plan.userId);
 };
 function rowKeyHandler(f:()=>void){return (e:React.KeyboardEvent)=>{if(e.key==="Enter"&&e.target===e.currentTarget)f()}}
 
@@ -189,7 +189,7 @@ export function RoutingPage({request,isAdmin,onChanged,publishedReview,impacts=[
      {links.length>0 && <>
        <p>将同时永久删除 {links.length} 条订阅链接和 {links.reduce((n,d)=>n+(d.usage?.total||0),0)} 条下载记录。</p>
        <ul>{links.map(link=><li key={link.id}>{link.name}{link.enabled?"":"（已停用）"}</li>)}</ul>
-       <p>旧链接将立即失效，设备已下载的配置仍会保留。</p><p>链接内的客户端模板也会删除。若没有其他可复用模板，重新生成前需要先添加模板。</p>
+       <p>旧链接将立即失效，设备已下载的配置仍会保留。</p><p>各客户端的独立基础模板会保留，可以用于其他子规则。</p>
      </>}
      <p>此操作无法撤销。基础规则和其他子规则不受影响。</p>
    </>,
@@ -200,7 +200,7 @@ export function RoutingPage({request,isAdmin,onChanged,publishedReview,impacts=[
  });
  const removeBase=(target:BasePlan)=>confirm.confirm({title:`删除基础规则「${target.name}」？`,content:"只允许删除没有子规则的非默认基础规则。",okText:"删除",okButtonProps:{danger:true},onOk:()=>change(`/bases/${target.id}`,"DELETE",{},next=>{open();message.success("已删除基础规则")})});
  const q=query.trim().toLowerCase();
- const impactedPlanIds=new Set(impacts.map(item=>item.planId));
+ const impactedPlanIds=new Set(impacts.map(item=>item.planId).filter(Boolean));
  const matchingBases=w.bases.flatMap(item=>{
    const allChildren=w.plans.filter(plan=>plan.baseId===item.id);
    const children=filter==="affected"?allChildren.filter(plan=>impactedPlanIds.has(plan.id)):allChildren;

@@ -1,3 +1,4 @@
+import { reusableTemplate, selectTemplate } from "./client-template";
 import type {ManagedPolicy} from "./managed-policy";
 import {applyPolicies} from "./policy-output";
 import {validatePolicyGraph,parseManagedPolicy} from "./policy-validation";
@@ -84,7 +85,7 @@ export class RoutingService {
   constructor(private readonly db:PrismaService, private readonly crypto:SecretCryptoService) {}
 
   private readonly metadata = new Map<string, Omit<ReturnType<typeof inspectTemplate>, "rules"> & ReturnType<typeof describeGroups>>();
-  private inspect(d:Profile) {
+  private inspect(d:Pick<Profile,"id"|"updatedAt"|"client"|"templateCiphertext"|"sourceGroups">) {
     const key = d.id + ":" + d.updatedAt.getTime();
     const cached = this.metadata.get(key);
     if (cached) return cached;
@@ -98,17 +99,18 @@ export class RoutingService {
 
   private async state(actor:AuthUser) {
     const own=visibleTo(actor);
-    const [plans,devices,policies]=await Promise.all([
+    const [plans,devices,policies,templates]=await Promise.all([
       this.db.routingPlan.findMany({where:actor.role==='ADMIN'?{}:{OR:[{userId:null},own]},include:{user},orderBy:{id:'asc'}}),
       this.db.deviceProfile.findMany({where:own,include:{user,downloads:{orderBy:{createdAt:"desc"},take:1}},orderBy:{id:'asc'}}),
       this.db.managedPolicyGroup.findMany({where:actor.role==='ADMIN'?{}:{OR:[{ownerId:null},{ownerId:actor.id}]},orderBy:{id:'asc'}}),
+      this.db.clientTemplate.findMany({where:own,orderBy:[{userId:"asc"},{client:"asc"}]}),
     ]);
     const master=plans.find(p=>p.id==='master');
     if(!master)throw new NotFoundException("未初始化默认基础规则");
     const revision=createHash('sha256').update(JSON.stringify([
-      policies.map(g=>[g.id,g.version]),plans.map(p=>[p.id,p.baseId,p.version]),devices.map(d=>[d.id,d.updatedAt,d.planId])
+      templates.map(t=>[t.userId,t.client,t.updatedAt]),policies.map(g=>[g.id,g.version]),plans.map(p=>[p.id,p.baseId,p.version]),devices.map(d=>[d.id,d.updatedAt,d.planId])
     ])).digest('hex');
-    return {master,plans,devices,policies,revision};
+    return {master,plans,devices,policies,revision,templates};
   }
 
   private async editable(actor:AuthUser,body:any) {
@@ -118,7 +120,7 @@ export class RoutingService {
   }
 
   async workspace(actor:AuthUser) {
-    const {plans,master,devices,policies,revision}=await this.state(actor);
+    const {plans,master,devices,policies,revision,templates}=await this.state(actor);
     const [users,sources,compat,counts]=await Promise.all([
       this.db.user.findMany({where:{...(actor.role==='ADMIN'?{}:{id:actor.id}),status:'ACTIVE'},select:{id:true,username:true}}),
       listSources(this.db),compatibilityReport(this.db,this.crypto,devices),summaries(this.db,devices.map(d=>d.id))
@@ -130,7 +132,7 @@ export class RoutingService {
       info.nodes.forEach(n=>regions.add(regionForNodeName(n)));
       return {network:optionsOf(plans.find(p=>p.id===d.planId&&p.userId===d.userId))[d.client],id:d.id,name:d.name,username:d.user.username,client:d.client,enabled:d.enabled,planId:d.planId,
         usage:{...(counts.get(d.id)??{total:0,success:0}),latest:d.downloads?.[0]?eventView(d.downloads[0]):null},
-        reusable:d.enabled&&!privateTemplate(this.crypto.decrypt(d.templateCiphertext)),
+
         ...info,url:subscriptionBase()+'/sub/'+d.token,
         compatibility:{output:info.nodes.length,...compat.get(d.id)}};
     });
@@ -145,7 +147,15 @@ export class RoutingService {
     }));
     const catalog=policies.map(asPolicy);
     const managed=catalog.map(g=>({...g,usage:ruleUsers(g.name,plans,catalog)}));
-    return {managed,revision,actorId:actor.id,bases,users,sources,devices:links,airports:[...airports],regions:[...regions],
+    const clientTemplates=templates.map(t=>{
+      const info=this.inspect({...t,id:"seed:"+t.userId+":"+t.client});
+      for(const n of info.nodeInfo){
+        regions.add(n.region);
+        if(n.airport!=="其他节点")airports.add(n.airport);
+      }
+      return {userId:t.userId,client:t.client,...info};
+    });
+    return {clientTemplates,managed,revision,actorId:actor.id,bases,users,sources,devices:links,airports:[...airports],regions:[...regions],
       common:bases[0].rules,fallback:master.fallback,plans:plans.filter(p=>p.userId).map(p=>({
         network:optionsOf(p),id:p.id,baseId:p.baseId??DEFAULT_BASE,name:p.name,userId:p.userId,username:p.user?.username,order:p.groupOrder||[],rules:publicRules(p,activeSources),fallback:p.fallback
       }))};
@@ -215,7 +225,7 @@ export class RoutingService {
   }
 
   async changePolicy(actor:AuthUser, body:any, remove=false){
-    const {plans,devices,policies,master}=await this.editable(actor,body);
+    const {plans,devices,policies,master,templates}=await this.editable(actor,body);
     const admin=actor.role===UserRole.ADMIN;
     const id=body.group?.id;
     const old=id?policies.find(g=>g.id===id):undefined;
@@ -231,7 +241,8 @@ export class RoutingService {
     if(old&&old.name!==g.name)reject('使用中的策略组不允许改名，请复制后重新引用');
     if(!old&&known.some(x=>x.name===g.name))reject('已有同名策略组');
     const eligible=devices.filter(d=>!ownerId||d.userId===ownerId);
-    const catalog=eligible.map(d=>this.inspect(d));
+    const sources=[...eligible,...templates.filter(t=>!ownerId||t.userId===ownerId).map(t=>({...t,id:"seed:"+t.userId+":"+t.client}))];
+    const catalog=sources.map(d=>this.inspect(d));
     if(['DIRECT','REJECT','PROXY'].includes(g.name.toUpperCase())||g.name.startsWith('SM-')||catalog.some(m=>m.nodes.includes(g.name)))reject('策略组名与保留名称或节点冲突');
     const inTemplate=catalog.some(m=>Object.hasOwn(m.groupInfo,g.name));
     g.template=old?Boolean(asPolicy(old).template):inTemplate;
@@ -253,7 +264,7 @@ export class RoutingService {
       if(g.refs.some(x=>!isGroup(x))||g.members.some(x=>!isNode(x)&&!['DIRECT','REJECT'].includes(x)))reject('成员不存在或无权使用');
       if(g.via&&!isNode(g.via)&&!isGroup(g.via))reject('前置线路不存在');
       if(g.backup&&!isGroup(g.backup))reject('备用策略组不存在');
-      if(eligible.some(d=>Array.isArray(d.sourceGroups)&&d.sourceGroups.some(x=>x&&typeof x==='object'&&!Array.isArray(x)&&x.group===g.name)))reject('机场同步来源组不能直接编辑，请复制为新组');
+      if(sources.some(d=>Array.isArray(d.sourceGroups)&&d.sourceGroups.some(x=>x&&typeof x==='object'&&!Array.isArray(x)&&x.group===g.name)))reject('机场同步来源组不能直接编辑，请复制为新组');
     }
     // Rehearse all affected existing links before committing any group change.
     for(const d of eligible){
@@ -415,7 +426,7 @@ export class RoutingService {
   }
 
   async generate(actor:AuthUser,id:string,body:any){
-    const {plans,devices}=await this.editable(actor,body);
+    const {plans,devices,templates}=await this.editable(actor,body);
     const plan=plans.find(p=>p.id===id&&p.userId);
     if(!plan || !plan.userId || plan.user?.status!=='ACTIVE')throw new ForbiddenException('未找到可用的子方案');
     const userId=plan.userId;
@@ -424,24 +435,28 @@ export class RoutingService {
     if(selected.some(key=>!current.some(d=>d.id===key&&d.planId===id)))throw new ForbiddenException('不能移动其他规则的链接，请刷新页面');
     const compiled=await this.compile(findBase(plans,plan.baseId??DEFAULT_BASE),plan);
     if(clients.length!==1)reject('每次请选择一个客户端生成链接');
-    const creates:Prisma.DeviceProfileUncheckedCreateInput[]=[];
-    for(const raw of clients){
-      if(!Object.values(DeviceClient).includes(raw as DeviceClient))reject('客户端类型无效');
-      const client=raw as DeviceClient;
-      if(current.some(d=>d.planId===id&&d.client===client))continue;
-      const candidates=client.startsWith('SURGE')?[client]:[DeviceClient.STASH,DeviceClient.SHADOWROCKET,DeviceClient.CLASH_VERGE];
-      const seed=[...current].sort((a,b)=>Number(b.client===client)-Number(a.client===client)).find(d=>d.enabled&&candidates.includes(d.client)&&!privateTemplate(this.crypto.decrypt(d.templateCiphertext)));
-      if(!seed)reject('缺少可复用的非私有客户端模板，请先由管理员配置：'+client);
-      const token=randomBytes(32).toString('base64url');
-      this.renderForPreview({...seed,client,token},compiled);
-      creates.push({userId:plan.userId,client,name:nameFor(client,plan.name),templateCiphertext:this.crypto.encrypt(this.crypto.decrypt(seed.templateCiphertext)),token,
-        enabled:true,planId:id,rules:[],sourceGroups:seed.sourceGroups??Prisma.DbNull,enableVless:seed.enableVless});
-    }
-    if(!creates.length)return this.workspace(actor);
+    const client=clients[0] as DeviceClient;
+    if(!Object.values(DeviceClient).includes(client))reject('客户端类型无效');
+    if(current.some(d=>d.planId===id&&d.client===client))return this.workspace(actor);
+    const seed=selectTemplate(templates,userId,client);
+    if(!seed)reject("请先在系统设置中为该用户添加对应客户端的基础模板");
+    const template=this.crypto.decrypt(seed.templateCiphertext);
+    if(!reusableTemplate(template))reject("请先移除基础模板中的私有代理或订阅地址");
+    const token=randomBytes(32).toString('base64url');
+    render({...seed,id:"new",planId:id,token},template,compiled);
     await this.db.$transaction(async tx=>{
-      const changed=await tx.routingPlan.updateMany({where:{id,version:plan.version},data:{version:{increment:1}}});
+      const currentTemplate=await tx.clientTemplate.findFirst({where:{userId,client,updatedAt:seed.updatedAt},select:{client:true}});
+      if(!currentTemplate)throw new ConflictException("客户端模板已变化，请刷新后重试");
+      const bindings=Array.isArray(seed.sourceGroups)?seed.sourceGroups:[];
+      const airportIds=bindings.map((b:any)=>b.airportId);
+      if(airportIds.length && await tx.airport.count({where:{id:{in:airportIds},deletedAt:null,status:{not:"DISABLED"}}})!==airportIds.length)
+        reject("模板绑定的机场已删除或停用，请先更新基础模板");
+      const changed=await tx.routingPlan.updateMany({where:{id,userId,version:plan.version,devices:{none:{client}}},data:{version:{increment:1}}});
       if(!changed.count)throw new ConflictException('页面已过期，请刷新');
-      for(const data of creates) await tx.deviceProfile.create({data});
+      await tx.deviceProfile.create({data:{
+        userId,client,name:nameFor(client,plan.name),templateCiphertext:this.crypto.encrypt(template),
+        token,enabled:true,planId:id,rules:[],sourceGroups:seed.sourceGroups??Prisma.DbNull,enableVless:seed.enableVless,
+      }});
     });
     return this.workspace(actor);
   }
@@ -451,5 +466,3 @@ function nameFor(client:DeviceClient,name:string){
   const labels={OPENCLASH:'OpenClash',CLASH_VERGE:'Clash Verge',SURGE_MAC:'Surge 新版',SURGE_IOS:'Surge 旧版',STASH:'Stash',SHADOWROCKET:'Shadowrocket'};
   return name.slice(0,60)+' · '+labels[client];
 }
-
-const privateTemplate=(s:string)=>/(?:socks5|dialer-proxy|underlying-proxy)/i.test(s);

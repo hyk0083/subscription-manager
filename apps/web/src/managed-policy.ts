@@ -7,9 +7,9 @@ export type ManagedPolicy = {
   wifi?:string; wifiRoute?:string; defaultRoute?:string;
   template?:boolean; usage?:string[];
 };
-import type {Workspace,Plan,Link} from "./routing-types";
+import type {Workspace,Plan,ClientCatalog} from "./routing-types";
 export type PolicyProps={
- workspace:Workspace; plan?:Plan; devices:Link[]; isAdmin:boolean;
+ workspace:Workspace; plan?:Plan; devices:ClientCatalog[]; isAdmin:boolean;
  refresh:()=>Promise<void>;
  savePolicy:(group:ManagedPolicy)=>Promise<void>;
  removePolicy:(group:ManagedPolicy)=>Promise<void>;

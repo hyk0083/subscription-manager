@@ -81,8 +81,10 @@ export class DeviceSyncService {
       where: { sourceGroups: { not: Prisma.DbNull } },
       select: { id: true, updatedAt: true, planId:true, userId:true, token:true, client: true, enableVless:true, sourceGroups: true, templateCiphertext: true },
     });
-    const targets = profiles.flatMap(profile => {
-      const link = bindings(profile.sourceGroups).find(x => x.airportId === airportId);
+    const templates = await this.db.clientTemplate.findMany({where:{sourceGroups:{not:Prisma.DbNull}}});
+    const sources: Array<(typeof profiles)[number] | (typeof templates)[number]> = [...profiles,...templates];
+    const targets = sources.flatMap(profile => {
+      const link = bindings(profile.sourceGroups ?? []).find(x => x.airportId === airportId);
       return link ? [{ profile, group: link.group }] : [];
     });
     if (!targets.length) return;
@@ -98,19 +100,21 @@ export class DeviceSyncService {
         next = replaceAirport(profile.client, original, group, nodes, profile.enableVless, replacements);
         if (next === original) continue;
         validateDeviceTemplate(profile.client, next);
-        if (this.routing) await this.routing.download(profile,next);
+        if (this.routing && "id" in profile) await this.routing.download(profile,next);
       } catch (error) {
         const reason = error instanceof BadRequestException && error.message.startsWith("更新会使策略组") ? error.message : "请检查策略组成员及规则引用";
         throw new ConflictException(`客户端转换失败，保留原设备配置：${profile.client}；${reason}`);
       }
-      updates.push({id: profile.id, updatedAt: profile.updatedAt, templateCiphertext: this.crypto.encrypt(next)});
+      updates.push({profile, templateCiphertext: this.crypto.encrypt(next)});
     }
     if (!updates.length) return;
     // Commit all device conversions together. A concurrent edit invalidates the batch.
-    const writes = updates.map(({ id, updatedAt, templateCiphertext }) =>
-      this.db.deviceProfile.update({
-        where: { id, updatedAt }, data: { templateCiphertext }, select: { id: true },
-      }));
+    const writes = updates.map(({profile,templateCiphertext}) => {
+      const {userId,client,updatedAt}=profile;
+      return "id" in profile
+        ? this.db.deviceProfile.update({where:{id:profile.id,updatedAt},data:{templateCiphertext},select:{client:true}})
+        : this.db.clientTemplate.update({where:{userId_client:{userId,client},updatedAt},data:{templateCiphertext},select:{client:true}});
+    });
     if (typeof this.db.$transaction === "function") await this.db.$transaction(writes);
     else await Promise.all(writes);
   }

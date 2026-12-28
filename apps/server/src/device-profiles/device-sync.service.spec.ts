@@ -4,6 +4,7 @@ const yaml = "proxies:\n- {name: hk, type: anytls, server: old.test, port: 443, 
 const links = [{ airportId: "src", group: "A" }];
 const profile = { id: "p", client: "OPENCLASH", updatedAt: new Date(), sourceGroups: links, templateCiphertext: yaml };
 const store = {
+  clientTemplate: {findMany:jest.fn().mockResolvedValue([]),update:jest.fn()},
   deviceProfile: { findMany: jest.fn(), update: jest.fn() },
   airport: { count: jest.fn() },
   proxyNode: { findMany: jest.fn() },
@@ -54,4 +55,13 @@ it("passes an explicit repair mapping while refreshing an airport", async () => 
     protocol:"anytls", configCiphertext: JSON.stringify({password:"new"}) }]);
   await sync.refreshForAirport("src", { hk: "sg" });
   expect(store.deviceProfile.update.mock.calls[0][0].data.templateCiphertext).toContain("name: sg");
+});
+
+it("refreshes independent templates even when there are no live links", async()=>{
+  store.deviceProfile.findMany.mockResolvedValue([]);
+  store.clientTemplate.findMany.mockResolvedValueOnce([{userId:"u",client:"OPENCLASH",sourceGroups:links,
+    templateCiphertext:yaml,updatedAt:profile.updatedAt,enableVless:false}]);
+  await sync.refreshForAirport("src");
+  expect(store.clientTemplate.update.mock.calls[0][0].data.templateCiphertext).toContain("new.test");
+  expect(store.deviceProfile.update).not.toHaveBeenCalled();
 });

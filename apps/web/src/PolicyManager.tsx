@@ -2,7 +2,7 @@ import { useMemo, useState } from "react";
 import { Alert, Button, Checkbox, Col, Divider, Input, InputNumber, Modal, Popconfirm, Radio, Row, Select, Space, Table, Tabs, Tag, Typography, message } from "antd";
 import { ApartmentOutlined, CopyOutlined, DeleteOutlined, EditOutlined, EyeOutlined, PlusOutlined, ReloadOutlined, SearchOutlined } from "@ant-design/icons";
 import type { ManagedPolicy, PolicyProps } from "./managed-policy";
-import type { Link } from "./routing-types";
+import type { ClientCatalog } from "./routing-types";
 import "./policy-manager.css";
 
 const { Text, Title } = Typography;
@@ -19,7 +19,7 @@ const methods:Record<Method,{label:string;code:string;description:string;special
 const endpointNames=["OpenClash","Clash Verge Rev","Surge 新版","Surge 旧版","Stash","Shadowrocket"];
 const ownerLabel=(g:ManagedPolicy,viewer?:string)=>g.ownerId===null?"公共组":viewer&&g.ownerId!==viewer?"个人组":"我的组";
 
-const intersection=(devices:Link[],key:"nodes"|"policies")=>devices.length?devices.slice(1).reduce((all,d)=>all.filter(x=>d[key].includes(x)),[...devices[0][key]]):[];
+const intersection=(devices:ClientCatalog[],key:"nodes"|"policies")=>devices.length?devices.slice(1).reduce((all,d)=>all.filter(x=>d[key].includes(x)),[...devices[0][key]]):[];
 const delivery=(type:Method,index:number)=>type==="smart"?(index<=1||index===5?"降级为自动测速":"原生支持"):type==="subnet"?(index===2||index===3?"原生支持":"使用默认线路"):type==="random"?(index===5?"原生支持":"降级为负载均衡"):"原生支持";
 
 export function policyChoices({workspace,plan,devices}:PolicyProps):ManagedPolicy[]{

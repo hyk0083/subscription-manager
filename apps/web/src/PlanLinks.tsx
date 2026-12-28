@@ -116,11 +116,9 @@ export function PlanLinks({ workspace, plan, request, isAdmin, onUpdate }: Props
     }
     return { linksByClient: primary, extraLinks: extras };
   }, [planLinks]);
-  const sourceClients = new Set(ownerLinks.filter((link) => link.reusable).map((link) => link.client));
-  const hasYamlSource = ["CLASH_VERGE", "STASH", "SHADOWROCKET"].some((client) => sourceClients.has(client));
-  const canCreate = (client: string) => client.startsWith("SURGE")
-    ? sourceClients.has(client)
-    : hasYamlSource;
+  const canCreate = (client: string) => workspace.clientTemplates?.some(
+    template => template.userId === plan.userId && template.client === client,
+  ) ?? false;
   useEffect(() => {
     try {
       const last = localStorage.getItem(`${warningKey(workspace.actorId, plan.id)}:last`);
@@ -206,7 +204,7 @@ export function PlanLinks({ workspace, plan, request, isAdmin, onUpdate }: Props
   };
   const generate = async (client: string) => {
     if (linksByClient.has(client)) return;
-    if (!canCreate(client)) return void message.error("当前用户没有可用于转换的兼容模板");
+    if (!canCreate(client)) return void message.error("请管理员在系统设置中为此用户添加对应客户端的基础模板");
     const next = await mutate(`/routing/plans/${plan.id}/generate`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -230,7 +228,7 @@ export function PlanLinks({ workspace, plan, request, isAdmin, onUpdate }: Props
   return (
     <section className="plan-links">
       <div className="plan-links-head">
-        <div><Title level={4}>订阅链接</Title><Text type="secondary">按需生成独立链接。首次切换前，可用迁移助手分离本地 App 规则并导入已有域名规则。</Text></div>
+        <div><Title level={4}>订阅链接</Title><Text type="secondary">各客户端共用本条子规则，按需生成独立链接。更新订阅时会按客户端格式应用最新规则。</Text></div>
       </div>
       <div className="plan-links-grid">
         {clients.map((client) => {
@@ -242,7 +240,7 @@ export function PlanLinks({ workspace, plan, request, isAdmin, onUpdate }: Props
           return <article className={`plan-link-card ${link?.enabled ? "is-enabled" : ""}`} key={client.value}>
             <div className="plan-link-top">
               <div className={`plan-link-logo tone-${client.tone}`}>{client.short}</div>
-              <div className="plan-link-name"><Space size={6} wrap><Text strong>{client.label}</Text>{link ? <Badge status={link.enabled ? "success" : "default"} text={link.enabled ? "已启用" : "已停用"} /> : <Tag>{eligible ? "待生成" : "不可用"}</Tag>}</Space><Text type="secondary">{link?.name || (eligible ? "可从当前用户模板生成" : "缺少兼容的基础模板")}</Text></div>
+              <div className="plan-link-name"><Space size={6} wrap><Text strong>{client.label}</Text>{link ? <Badge status={link.enabled ? "success" : "default"} text={link.enabled ? "已启用" : "已停用"} /> : <Tag>{eligible ? "待生成" : "不可用"}</Tag>}</Space><Text type="secondary">{link?.name || (eligible ? "使用独立客户端模板" : "尚未配置此客户端")}</Text></div>
             </div>
             {link ? <>
               <div className="plan-link-url"><code>{mask(link.url)}</code><Button type="text" size="small" icon={<CopyOutlined />} aria-label="复制链接" onClick={() => void copy(link.url)} /></div>
@@ -257,7 +255,7 @@ export function PlanLinks({ workspace, plan, request, isAdmin, onUpdate }: Props
                 {isAdmin && <Button size="small" danger={link.enabled} icon={link.enabled ? <StopOutlined /> : undefined} loading={busy === `toggle-${link.id}`} onClick={() => toggle(link)}>{link.enabled ? "停用" : "启用"}</Button>}
               </div>
             </> : <>
-              <div className="plan-link-missing"><Text type="secondary">{eligible ? "尚未生成链接。迁移助手可以先提取原配置中的个性化设置。" : "当前用户没有可用于转换的兼容模板"}</Text><Button type="primary" ghost icon={<PlusOutlined />} loading={busy === `generate-${client.value}`} disabled={!eligible} onClick={() => rememberMigration(client.value)}>生成订阅链接</Button></div>
+              <div className="plan-link-missing"><Text type="secondary">{eligible ? "尚未生成链接。迁移助手可以先提取原配置中的个性化设置。" : "请管理员在系统设置中为此用户添加对应客户端的基础模板"}</Text><Button type="primary" ghost icon={<PlusOutlined />} loading={busy === `generate-${client.value}`} disabled={!eligible} onClick={() => rememberMigration(client.value)}>生成订阅链接</Button></div>
               <div className="plan-link-actions">
                 <Button size="small" icon={<ImportOutlined />} onClick={() => rememberMigration(client.value)}>首次迁移助手</Button>
                 <Button size="small" icon={<InfoCircleOutlined />} onClick={() => openSettings(client.value)}>{client.value === "SHADOWROCKET" ? "内网 IP" : ["SURGE_MAC","SURGE_IOS","STASH"].includes(client.value) ? "客户端设置" : "同步说明"}</Button>

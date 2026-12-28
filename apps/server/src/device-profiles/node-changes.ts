@@ -33,7 +33,7 @@ export function validateDecisions(changes:Pick<Change,"removed"|"choices">[], in
   return input;
 }
 const digest=(data:unknown)=>createHash("sha256").update(JSON.stringify(data)).digest("hex");
-const binding=(p:DeviceProfile,id:string)=>Array.isArray(p.sourceGroups)
+const binding=(p:Pick<DeviceProfile,"sourceGroups">,id:string)=>Array.isArray(p.sourceGroups)
   ? p.sourceGroups.find((x:any)=>x?.airportId===id) as {group:string}|undefined : undefined;
 
 @Controller("routing/node-changes")
@@ -53,11 +53,14 @@ export class NodeChangesController {
       where:{sourceGroups:{not:Prisma.DbNull},...admin?{}:{userId:actor.id}},
       include:{plan:{select:{name:true}}},orderBy:{id:"asc"}
     });
+    const templates=admin?await db.clientTemplate.findMany({
+      include:{user:{select:{username:true}}},orderBy:[{userId:"asc"},{client:"asc"}]
+    }):[];
     const airports=await db.airport.findMany({where:{deletedAt:null,id:airportId},
       select:{id:true,name:true,status:true,updatedAt:true,lastSyncError:true,nodes:{
         select:{id:true,name:true,status:true,updatedAt:true},orderBy:{id:"asc"}
       }},orderBy:{id:"asc"}});
-    const revision=digest([actor.id,actor.role,airports,profiles.map(p=>[p.id,p.updatedAt]),
+    const revision=digest([actor.id,actor.role,airports,templates.map(t=>[t.userId,t.client,t.updatedAt]),profiles.map(p=>[p.id,p.updatedAt]),
       await db.routingPlan.findMany({select:{id:true,version:true},orderBy:{id:"asc"}}),
       await db.managedPolicyGroup.findMany({select:{id:true,version:true},orderBy:{id:"asc"}})]);
     const cached=db===this.db && this.cache.get(revision);
@@ -81,6 +84,22 @@ export class NodeChangesController {
             group=>{ if(!diff.groups.some(g=>g.name===group.name)) diff.groups.push(group); });
           diff.removed.forEach(name=>seen.add(name));
           changes.push({...base,...diff,rules,choices:eligibleAirportNodeNames(p.client,nodes,p.enableVless)});
+        } catch {
+          changes.push({...base,added:[],removed:[],groups:[],choices:[],rules:[],unavailable:true});
+        }
+      }
+      // A template may outlive its last link. Check its bindings separately.
+      for(const t of templates) {
+        const source=binding(t,a.id);
+        if(!source) continue;
+        const base={...common,client:t.client,planId:"",planName:t.user.username+" · 基础模板"};
+        try {
+          const diff=templateImpact(t.client,this.crypto.decrypt(t.templateCiphertext),source.group,nodes,t.enableVless);
+          if(!diff.added.length && !diff.removed.length) continue;
+          diff.removed.forEach(name=>seen.add(name));
+          if(changes.some(c=>c.airportId===a.id && c.client===t.client && c.planId &&
+            JSON.stringify([c.removed,c.added,c.groups])===JSON.stringify([diff.removed,diff.added,diff.groups]))) continue;
+          changes.push({...base,...diff,rules:[],choices:eligibleAirportNodeNames(t.client,nodes,t.enableVless)});
         } catch {
           changes.push({...base,added:[],removed:[],groups:[],choices:[],rules:[],unavailable:true});
         }

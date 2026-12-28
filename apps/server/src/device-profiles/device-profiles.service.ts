@@ -1,3 +1,4 @@
+import { reusableTemplate } from "./client-template";
 import { downloadAgent, eventView, fileStats, successful, versionOf } from "./device-usage";
 import { DeviceSyncService, validateSources } from "./device-sync.service";
 import { RoutingService } from "./routing.service";
@@ -14,7 +15,7 @@ import { PrismaService } from "../prisma.service";
 import { SecretCryptoService } from "../security/secret-crypto.service";
 import { subscriptionBase } from "../subscriptions/subscriptions.service";
 import {
-  CreateDeviceProfileDto,
+  CreateDeviceProfileDto, SaveClientTemplateDto,
   UpdateDeviceProfileDto,
 } from "./dto/device-profile.dto";
 import {
@@ -48,6 +49,51 @@ export class DeviceProfilesService {
     private readonly routing: RoutingService,
     private readonly sync: DeviceSyncService,
   ) {}
+
+  templates() {
+    return this.prisma.clientTemplate.findMany({
+      select:{userId:true,client:true,sourceGroups:true,updatedAt:true},
+      orderBy:[{userId:"asc"},{client:"asc"}],
+    });
+  }
+
+  async saveTemplate(dto:SaveClientTemplateDto) {
+    const {userId,client,template}=dto;
+    if(!await this.prisma.user.findUnique({where:{id:userId}}))
+      throw new NotFoundException("用户不存在");
+    if(!reusableTemplate(template))
+      throw new BadRequestException("请移除私有代理、代理链或原订阅地址后再保存基础模板");
+    validateDeviceTemplate(client,template);
+    if(client===DeviceClient.SURGE_IOS && /^\s*[^#;=\r\n]+?=\s*vless\s*,/im.test(template))
+      throw new BadRequestException("Surge 旧版模板不能包含 VLESS 节点");
+    const sourceGroups=await validateSources(this.prisma,client,template,dto.sourceGroups??[]);
+    const data={sourceGroups,templateCiphertext:this.crypto.encrypt(template),enableVless:client===DeviceClient.SURGE_MAC};
+    await this.prisma.clientTemplate.upsert({
+      where:{userId_client:{userId,client}},create:{userId,client,...data},update:data,
+    });
+    return {success:true};
+  }
+
+  // Upgrade enabled legacy profiles once per owner and format. No URL, plan,
+  // private proxy or download history is part of the independent template.
+  async onModuleInit() {
+    const profiles=await this.prisma.deviceProfile.findMany({
+      where:{enabled:true},orderBy:{updatedAt:"desc"},
+      select:{client:true,userId:true,templateCiphertext:true,sourceGroups:true,enableVless:true},
+    });
+    const existing=new Set((await this.templates()).map(t=>t.userId+":"+t.client));
+    for(const row of profiles) {
+      const key=row.userId+":"+row.client;
+      if(existing.has(key)) continue;
+      const template=this.crypto.decrypt(row.templateCiphertext);
+      if(!reusableTemplate(template)) continue;
+      await this.prisma.clientTemplate.upsert({
+        where:{userId_client:{userId:row.userId,client:row.client}},
+        create:{...row,sourceGroups:row.sourceGroups??Prisma.DbNull},update:{},
+      });
+      existing.add(key);
+    }
+  }
 
   private serialize(row: Prisma.DeviceProfileGetPayload<{ select: typeof select }>, admin = false) {
     return {
