@@ -371,6 +371,28 @@ function App() {
   const [user, setUser] = useState<User | null>(() =>
     JSON.parse(localStorage.getItem("user") || "null"),
   );
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+    const syncRole = async () => {
+      if (document.hidden) return;
+      try {
+        const current = await request<User>("/auth/me");
+        if (active && (current.role !== user.role || current.id !== user.id)) {
+          localStorage.setItem("user", JSON.stringify(current));
+          setUser(current);
+        }
+      } catch { /* The API checks permissions independently on every request. */ }
+    };
+    void syncRole();
+    window.addEventListener("focus", syncRole);
+    const timer = window.setInterval(syncRole, 60000);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", syncRole);
+      window.clearInterval(timer);
+    };
+  }, [user]);
   return (
     <ConfigProvider
       theme={{
@@ -394,6 +416,8 @@ function App() {
       <AntApp>
         {user ? (
           <Console
+            key={user.id + user.role}
+            onRoleChange={current => { localStorage.setItem("user", JSON.stringify(current)); setUser(current); }}
             user={user}
             onLogout={() => {
               localStorage.clear();
@@ -502,7 +526,7 @@ function Login({ onLogin }: { onLogin: (user: User) => void }) {
   );
 }
 
-function Console({ user, onLogout }: { user: User; onLogout: () => void }) {
+function Console({ user, onLogout, onRoleChange }: { user: User; onLogout: () => void; onRoleChange: (current: User) => void }) {
   const [page, setPage] = useState("dashboard");
   const [collapsed, setCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
@@ -923,9 +947,11 @@ function Console({ user, onLogout }: { user: User; onLogout: () => void }) {
       <EditUser
         open={Boolean(editUser)}
         user={editUser}
+        lastAdmin={editUser?.role==="ADMIN" && editUser.status==="ACTIVE" && !users.some(u=>u.id!==editUser.id && u.role==="ADMIN" && u.status==="ACTIVE")}
         onClose={() => setEditUser(null)}
-        onSaved={() => {
+        onSaved={(updated) => {
           setEditUser(null);
+          if (updated.id === user.id && updated.role !== user.role) return onRoleChange(updated);
           void refresh();
         }}
       />
@@ -2961,6 +2987,17 @@ function CreateNodePoolSubscription({
   );
 }
 
+function UserRoleField({ lastAdmin = false }: { lastAdmin?: boolean }) {
+  return <Form.Item name="role" label="用户角色" rules={[{required:true}]}
+    extra={lastAdmin ? "这是最后一位可用管理员。请先设置另一位管理员，再更改角色。" :
+      "普通用户只能编辑自己的规则和策略组，可查看和引用公共配置。管理员还可维护公共规则、公共策略组、用户、机场及节点资源池。"}>
+    <Radio.Group optionType="button" buttonStyle="solid" options={[
+      { label: "普通用户", value: "USER", disabled: lastAdmin },
+      { label: "管理员", value: "ADMIN" },
+    ]}/>
+  </Form.Item>;
+}
+
 function CreateUser({
   open,
   onClose,
@@ -2981,7 +3018,7 @@ function CreateUser({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(values),
       });
-      message.success("普通用户已创建");
+      message.success(values.role === "ADMIN" ? "管理员已创建" : "普通用户已创建");
       form.resetFields();
       onSaved();
     } catch (error) {
@@ -2992,7 +3029,7 @@ function CreateUser({
   };
   return (
     <Modal
-      title="创建普通用户"
+      title="创建用户"
       open={open}
       onCancel={onClose}
       onOk={() => void save()}
@@ -3000,7 +3037,7 @@ function CreateUser({
       confirmLoading={saving}
       forceRender
     >
-      <Form form={form} layout="vertical">
+      <Form form={form} layout="vertical" initialValues={{role:"USER"}}>
         <Form.Item
           name="username"
           label="用户名"
@@ -3015,6 +3052,7 @@ function CreateUser({
         >
           <Input.Password />
         </Form.Item>
+        <UserRoleField />
       </Form>
     </Modal>
   );
@@ -3022,32 +3060,34 @@ function CreateUser({
 function EditUser({
   open,
   user,
+  lastAdmin,
   onClose,
   onSaved,
 }: {
   open: boolean;
   user: User | null;
+  lastAdmin: boolean;
   onClose: () => void;
-  onSaved: () => void;
+  onSaved: (updated:User) => void;
 }) {
   const [form] = Form.useForm();
   const [saving, setSaving] = useState(false);
   useEffect(() => {
-    form.setFieldsValue({ password: "" });
+    form.setFieldsValue({ password: "", role: user?.role });
   }, [user]);
   const save = async () => {
     if (!user) return;
     try {
-      const { password } = await form.validateFields();
-      if (!password) return onClose();
+      const { password, role } = await form.validateFields();
+      if (!password && role === user.role) return onClose();
       setSaving(true);
-      await request(`/users/${user.id}/password`, {
+      const updated = await request<User>(`/users/${user.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password }),
+        body: JSON.stringify({ ...(password ? { password } : {}), ...(role !== user.role ? { role } : {}) }),
       });
-      message.success("密码已更新");
-      onSaved();
+      message.success("用户设置已更新");
+      onSaved(updated);
     } catch (error) {
       if (error instanceof Error) message.error(error.message);
     } finally {
@@ -3056,7 +3096,7 @@ function EditUser({
   };
   return (
     <Drawer
-      title="用户详情"
+      title="编辑用户"
       open={open}
       onClose={onClose}
       size="default"
@@ -3085,6 +3125,7 @@ function EditUser({
       </Descriptions>
       <Divider />
       <Form form={form} layout="vertical">
+        <UserRoleField lastAdmin={lastAdmin} />
         <Form.Item
           name="password"
           label="重置密码"

@@ -1,2 +1,3 @@
 import { IsString, MinLength } from 'class-validator';
-export class CreateUserDto { @IsString() username!: string; @IsString() @MinLength(6) password!: string; }
+import { RoleDto } from './edit-user.dto';
+export class CreateUserDto extends RoleDto { @IsString() username!: string; @IsString() @MinLength(6) password!: string; }
