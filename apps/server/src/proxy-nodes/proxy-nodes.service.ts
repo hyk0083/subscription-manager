@@ -10,6 +10,7 @@ import {
   ProxyNodeStatus,
   SubscriptionActivityType,
 } from "@prisma/client";
+import { createHash } from "node:crypto";
 import { SecretCryptoService } from "../security/secret-crypto.service";
 import { PrismaService } from "../prisma.service";
 import { NodeParserService, ParsedNode } from "./node-parser.service";
@@ -82,6 +83,11 @@ export class ProxyNodesService implements OnModuleInit {
           id: true,
           name: true,
           protocol: true,
+          server: true,
+          port: true,
+          region: true,
+          country: true,
+          configCiphertext: true,
           fingerprint: true,
           status: true,
           lastSyncedAt: true,
@@ -131,7 +137,10 @@ export class ProxyNodesService implements OnModuleInit {
 
         retainedExistingNodeIds.add(canonical.id);
         const duplicateIds = matches
-          .filter((match) => match.id !== canonical.id)
+          .filter((match) =>
+            match.id !== canonical.id &&
+            match.status !== ProxyNodeStatus.RETAINED,
+          )
           .map((match) => match.id);
         await this.mergeAirportNodeDuplicates(
           tx,
@@ -139,6 +148,34 @@ export class ProxyNodesService implements OnModuleInit {
           duplicateIds,
           affectedSubscriptions,
         );
+        if (canonical.fingerprint === fingerprint && canonical.name !== node.name) {
+          await tx.proxyNode.update({
+            where: { id: canonical.id },
+            data: {
+              fingerprint: this.removedFingerprint(airportId, canonical),
+              status: ProxyNodeStatus.STALE,
+            },
+          });
+          await tx.proxyNode.create({
+            data: {
+              sourceType: ProxyNodeSourceType.AIRPORT,
+              sourceId: airportId,
+              sourceKey: `airport:${airportId}`,
+              airportId,
+              name: node.name,
+              protocol: node.protocol,
+              server: node.server,
+              port: node.port,
+              region: node.region,
+              country: node.country,
+              configCiphertext: this.crypto.encrypt(JSON.stringify(node.config)),
+              fingerprint,
+              status: ProxyNodeStatus.ACTIVE,
+              lastSyncedAt: now,
+            },
+          });
+          continue;
+        }
         await tx.proxyNode.update({
           where: { id: canonical.id },
           data: {
@@ -157,19 +194,16 @@ export class ProxyNodesService implements OnModuleInit {
       }
 
       const removedNodeIds = existingNodes
-        .filter((node) => !retainedExistingNodeIds.has(node.id))
+        .filter((node) =>
+          node.status === ProxyNodeStatus.ACTIVE &&
+          !retainedExistingNodeIds.has(node.id),
+        )
         .map((node) => node.id);
       if (removedNodeIds.length) {
-        const removedLinks = await tx.subscriptionNode.findMany({
-          where: { proxyNodeId: { in: removedNodeIds } },
-          select: { subscriptionId: true },
-          distinct: ["subscriptionId"],
+        await tx.proxyNode.updateMany({
+          where: { id: { in: removedNodeIds }, status: ProxyNodeStatus.ACTIVE },
+          data: { status: ProxyNodeStatus.STALE },
         });
-        removedLinks.forEach((link) => affectedSubscriptions.add(link.subscriptionId));
-        await tx.subscriptionNode.deleteMany({
-          where: { proxyNodeId: { in: removedNodeIds } },
-        });
-        await tx.proxyNode.deleteMany({ where: { id: { in: removedNodeIds } } });
       }
 
       if (affectedSubscriptions.size) {
@@ -260,6 +294,15 @@ export class ProxyNodesService implements OnModuleInit {
    */
   private airportSnapshotKey(node: { name: string; protocol: string }) {
     return `${node.protocol.trim().toLowerCase()}|${node.name.trim().toLowerCase()}`;
+  }
+
+  private removedFingerprint(
+    airportId: string,
+    node: { name: string; protocol: string; fingerprint: string },
+  ) {
+    return `removed:${createHash("sha256")
+      .update(`${airportId}\0${node.protocol}\0${node.name}\0${node.fingerprint}`)
+      .digest("hex")}`;
   }
 
   private selectAirportSnapshotNode<T extends {
@@ -611,6 +654,8 @@ export class ProxyNodesService implements OnModuleInit {
   async update(id: string, dto: UpdateProxyNodeDto) {
     const current = await this.prisma.proxyNode.findUnique({ where: { id } });
     if (!current) throw new NotFoundException("节点不存在");
+    if (current.airportId && (current.status === "STALE" || current.status === "RETAINED"))
+      throw new ConflictException("不能通过修改状态覆盖订阅已删除或本地保留的节点");
     if (
       current.sourceType !== ProxyNodeSourceType.MANUAL &&
       (dto.name || dto.region || dto.country)

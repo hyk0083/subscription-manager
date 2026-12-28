@@ -77,6 +77,7 @@ import { isHttpSubscriptionUrl } from "./airport-url.ts";
 import { preparePolicyGroupFlows } from "./policy-group-flows.ts";
 import "./styles.css";
 import { remainingTrafficBytes, usageProgress } from "./airport-usage.ts";
+import { NodeChanges, type NodeImpact } from "./NodeChanges";
 import { RoutingPage } from "./RoutingPage";
 
 const { Header, Sider, Content } = Layout;
@@ -265,7 +266,7 @@ type PoolNode = {
   country?: string;
   sourceType: "AIRPORT" | "YAML_UPLOAD" | "MANUAL";
   sourceId?: string | null;
-  status: "ACTIVE" | "DISABLED" | "STALE" | "UNKNOWN";
+  status: "ACTIVE" | "DISABLED" | "STALE" | "RETAINED" | "UNKNOWN";
   fingerprint: string;
   airport?: { id: string; name: string } | null;
   _count?: { subscriptions: number };
@@ -526,8 +527,30 @@ function Console({ user, onLogout }: { user: User; onLogout: () => void }) {
     useState<Record<string, Stats>>(initialStats);
   const screens = Grid.useBreakpoint();
   const isAdmin = user.role === "ADMIN";
+  const [impacts, setImpacts] = useState<NodeImpact[]>([]);
+  const [publishedReview,setPublishedReview] = useState(0);
+  const [impactError, setImpactError] = useState(false);
+  const reviewSeq = useRef(0);
+  const checkChanges = useCallback(async () => {
+    const seq = ++reviewSeq.current;
+    try {
+      const result = await request<NodeImpact[]>("/routing/node-changes");
+      if (seq === reviewSeq.current) { setImpacts(previous => previous[0]?.revision===result[0]?.revision ? previous : result); setImpactError(false); }
+    } catch {
+      if (seq === reviewSeq.current) setImpactError(true);
+    }
+  }, []);
+  useEffect(() => {
+    const check = () => { if (!document.hidden) void checkChanges(); };
+    const timer = window.setInterval(check, 120000);
+    window.addEventListener("focus", check);
+    return () => { clearInterval(timer); window.removeEventListener("focus", check); };
+  }, [checkChanges]);
+  const flagged = (label:string) => impacts.length
+    ? <>{label} <Badge count="!" title="有节点变化待确认" color="#d97706" /></> : label;
   const refresh = async () => {
     setLoading(true);
+    void checkChanges();
     try {
       if (isAdmin) {
         const [
@@ -631,12 +654,12 @@ function Console({ user, onLogout }: { user: User; onLogout: () => void }) {
       ? [
           { key: "users", icon: <TeamOutlined />, label: "用户管理" },
           { key: "airports", icon: <GlobalOutlined />, label: "机场管理" },
-          { key: "nodes", icon: <DatabaseOutlined />, label: "节点资源池" },
+          { key: "nodes", icon: <DatabaseOutlined />, label: flagged("节点资源池") },
         ]
       : [
-          { key: "my-nodes", icon: <DatabaseOutlined />, label: "我的节点" },
+          { key: "my-nodes", icon: <DatabaseOutlined />, label: flagged("我的节点") },
         ]),
-    { key: "rules", icon: <SettingOutlined />, label: "规则管理" },
+    { key: "rules", icon: <SettingOutlined />, label: flagged("规则管理") },
     { key: "settings", icon: <SettingOutlined />, label: "系统设置" },
   ];
   const userMenu: MenuProps = {
@@ -833,11 +856,16 @@ function Console({ user, onLogout }: { user: User; onLogout: () => void }) {
               onRefresh={refresh}
             />
           )}
+          {["nodes","my-nodes","rules","airports"].includes(page) && (
+            impactError ? <Alert type="warning" message="未能检查节点变化" action={<Button onClick={checkChanges}>重试</Button>} /> :
+            <NodeChanges key={impacts[0]?.revision || "none"} impacts={impacts} isAdmin={isAdmin} request={request} onChanged={async () => {await refresh(); setPublishedReview(v => v+1);}} />
+          )}
           {page === "my-nodes" && !isAdmin && (
             <MyNodesView sources={assignedSources} loading={loading} />
           )}
           {page === "airports" && isAdmin && (
             <AirportsView
+              impacts={impacts}
               items={airports}
               loading={loading}
               onRefresh={refresh}
@@ -850,7 +878,7 @@ function Console({ user, onLogout }: { user: User; onLogout: () => void }) {
               onRefresh={refresh}
             />
           )}
-          {page === "rules" && <RoutingPage isAdmin={isAdmin} request={request} onChanged={refresh} legacy={isAdmin ? <RuleSetsView /> : undefined} renderSettings={isAdmin ? renderDeviceSettings : undefined} />}
+          {page === "rules" && <RoutingPage publishedReview={publishedReview} impacts={impacts} isAdmin={isAdmin} request={request} onChanged={refresh} legacy={isAdmin ? <RuleSetsView /> : undefined} renderSettings={isAdmin ? renderDeviceSettings : undefined} />}
           {page === "settings" && <><SettingsView />{isAdmin && <TemplateTools renderEditor={renderDeviceSettings}/>}{isAdmin && <LegacySubscriptionsTool traditional={<SubscriptionsView items={subscriptions.filter((item) => !item.client)} users={users} isAdmin loading={loading} statsFor={subscriptionStats} onCopy={copy} onRefresh={refresh} onEdit={(item, tab = "basic") => { setEditSubscriptionTab(tab); setEditSubscription(item); }} onViewNodes={() => undefined} onManageRules={() => setPage("rules")} />} onCreateNodePool={() => setNodePoolCreateOpen(true)} onUpload={() => setUploadOpen(true)} />}</>}
         </Content>
       </Layout>
@@ -4104,10 +4132,12 @@ const SubscriptionComposer = forwardRef<DrawerSaveHandle, {
 });
 
 function AirportsView({
+  impacts,
   items,
   loading,
   onRefresh,
 }: {
+  impacts:NodeImpact[];
   items: Airport[];
   loading: boolean;
   onRefresh: () => void;
@@ -4150,8 +4180,9 @@ function AirportsView({
   };
   const sync = async (airport: Airport) => {
     try {
-      await request(`/airports/${airport.id}/sync`, { method: "POST" });
-      message.success("机场同步已完成");
+      const result = await request<Airport>(`/airports/${airport.id}/sync`, { method: "POST" });
+      if (result.lastSyncError) message.warning(result.lastSyncError);
+      else message.success("机场同步已完成");
       onRefresh();
     } catch (error) {
       message.error((error as Error).message);
@@ -4185,7 +4216,7 @@ function AirportsView({
       title: "状态",
       dataIndex: "status",
       width: 92,
-      render: (value) => (
+      render: (value, item) => (item.lastSyncError?.startsWith("节点发生变化") || item.lastSyncError?.startsWith("客户端转换失败") && impacts.some(i=>i.airportId===item.id)) ? <Tag color="warning">待确认</Tag> : (
         <Tag
           color={
             value === "ACTIVE"
@@ -4440,7 +4471,7 @@ function NodePoolView({
   }, [page, pageSize, protocol, region, search, sourceType]);
   useEffect(() => {
     void loadNodes();
-  }, [loadNodes]);
+  }, [loadNodes, items]);
   useEffect(() => {
     void request<NodeFilterOptions>("/proxy-nodes/filter-options")
       .then(setFilterOptions)
@@ -4565,7 +4596,7 @@ function NodePoolView({
                 : "default"
           }
         >
-          {value}
+          {value === "STALE" ? "⚠ 订阅已删除" : value === "RETAINED" ? "本地保留" : value}
         </Tag>
       ),
     },
@@ -4577,7 +4608,7 @@ function NodePoolView({
       align: "right",
       render: (_, item) => <ActionMenu label={`节点 ${item.name} 的操作`} items={[
         { key: "detail", icon: <EyeOutlined />, label: "详情", onClick: () => void openDetail(item) },
-        { key: "toggle", icon: <SafetyCertificateOutlined />, label: item.status === "DISABLED" ? "启用" : "禁用", onClick: () => void toggle(item) },
+        { key: "toggle", disabled: item.status === "STALE" || item.status === "RETAINED", icon: <SafetyCertificateOutlined />, label: item.status === "DISABLED" ? "启用" : "禁用", onClick: () => void toggle(item) },
       ]} />,
     },
   ];

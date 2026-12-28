@@ -41,6 +41,7 @@ enum ProxyNodeSourceType {
 }
 
 enum ProxyNodeStatus {
+  RETAINED
   ACTIVE
   DISABLED
   STALE

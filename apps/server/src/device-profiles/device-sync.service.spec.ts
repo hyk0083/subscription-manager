@@ -41,3 +41,17 @@ it("rejects an invalid group before publishing the batch", async () => {
   await expect(sync.refreshForAirport("src")).rejects.toThrow();
   expect(store.$transaction).not.toHaveBeenCalled();
 });
+it("requires confirmation when airport node names change", async () => {
+  store.proxyNode.findMany.mockResolvedValue([{ name: "sg", server:"new.test", port:443,
+    protocol:"anytls", configCiphertext: JSON.stringify({password:"new"}) }]);
+  await expect(sync.refreshForAirport("src")).rejects.toThrow("节点发生变化");
+  expect(store.$transaction).not.toHaveBeenCalled();
+});
+it("passes an explicit repair mapping while refreshing an airport", async () => {
+  store.deviceProfile.findMany.mockResolvedValue([{...profile, templateCiphertext: yaml
+    .replace("proxy-groups:", "proxy-groups:\n- {name: OnlyOld, type: select, proxies: [hk]}")}]);
+  store.proxyNode.findMany.mockResolvedValue([{ name: "sg", server:"new.test", port:443,
+    protocol:"anytls", configCiphertext: JSON.stringify({password:"new"}) }]);
+  await sync.refreshForAirport("src", { hk: "sg" });
+  expect(store.deviceProfile.update.mock.calls[0][0].data.templateCiphertext).toContain("name: sg");
+});

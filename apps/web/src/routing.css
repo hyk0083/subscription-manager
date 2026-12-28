@@ -26,6 +26,7 @@
 .rp-plans .rp-primary .rp-icon{position:relative;z-index:1}
 .rp-plans .rp-primary td{border-top:1px solid #dfe8f8}
 .rp-plans .rp-child-new{padding-inline:6px}
+.rp-table tr.rp-affected{background:#fff9ed}.rp-table tr.rp-affected:hover{background:#fff4dc}.rp-impact-icon{color:#e89513;margin-left:7px;font-size:15px;vertical-align:-1px}.rp-entry>div>.rp-impact-icon{margin-left:8px}
 @media(max-width:700px){
 .rp-plans .rp-indent{padding-left:31px}
 .rp-plans .rp-entry .rp-chevron,.rp-arrow-space{width:20px;min-width:20px}

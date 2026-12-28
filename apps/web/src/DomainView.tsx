@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Alert, Button, Input, Pagination, Select, Space, Tag, Typography } from "antd";
-import { CloseOutlined, EditOutlined, PlusOutlined, SaveOutlined, SearchOutlined } from "@ant-design/icons";
+import { CloseOutlined, EditOutlined, PlusOutlined, SaveOutlined, SearchOutlined, WarningFilled } from "@ant-design/icons";
 import type { BasePlan, Override, Plan } from "./routing-types";
+import type { NodeImpact } from "./NodeChanges";
 import { applyDomainEdits, domainIndex, domainModes, type DomainLine } from "./domain-rules";
 import "./domain-view.css";
 
@@ -42,8 +43,9 @@ const matchesHost = (row: DomainLine, host: string) => {
   return false;
 };
 
-export function DomainView({ base, plan, readOnly, save, onDirty }: {
+export function DomainView({ base, plan, impacts = [], readOnly, save, onDirty }: {
   base: BasePlan; plan?: Plan; readOnly: boolean;
+  impacts?: NodeImpact[];
   save: (rules: Override[]) => Promise<void>;
   onDirty: (dirty: boolean) => void;
 }) {
@@ -51,6 +53,7 @@ export function DomainView({ base, plan, readOnly, save, onDirty }: {
   const [query, setQuery] = useState("");
   const [mode, setMode] = useState("");
   const [ruleId, setRuleId] = useState("");
+  const [affectedOnly, setAffectedOnly] = useState(false);
   const [page, setPage] = useState(1);
   const [draft, setDraft] = useState<Draft>();
   const [saving, setSaving] = useState(false);
@@ -59,10 +62,25 @@ export function DomainView({ base, plan, readOnly, save, onDirty }: {
   useEffect(() => () => onDirty(false), [onDirty]);
 
   const host = hostFrom(query);
+  const affectedRows = useMemo(()=>new Set(impacts.flatMap(item=>item.rules.map(rule=>`${rule.match}\0${rule.domain}`))),[impacts]);
+  const affectedPolicies = useMemo(()=>new Set(impacts.flatMap(item=>[
+    ...item.groups.map(group=>group.name),...item.rules.map(rule=>rule.policy),...item.removed,
+  ])),[impacts]);
+  const ruleTargets=useMemo(()=>{
+    const parents=new Map(base.rules.map(rule=>[rule.id,rule.action]));
+    return new Map(index.choices.map(choice=>[choice.id,plan?.rules.find(rule=>rule.id===choice.id)?.action||parents.get(choice.id)]));
+  },[base.rules,index.choices,plan?.rules]);
+  const isAffected=(row:DomainLine)=>{
+    if(affectedRows.has(`${row.type}\0${row.domain}`))return true;
+    const action=ruleTargets.get(row.ruleId);
+    return affectedPolicies.has(row.ruleName)||Boolean(action?.policy&&affectedPolicies.has(action.policy))
+      || Boolean(action?.members?.some(member=>affectedPolicies.has(member)));
+  };
   const filtered = useMemo(() => index.rows.filter((row) =>
     (!mode || row.type === mode) && (!ruleId || row.ruleId === ruleId) &&
+    (!affectedOnly || isAffected(row)) &&
     (!query.trim() || row.domain.toLowerCase().includes(query.trim().toLowerCase()) || matchesHost(row, host))
-  ), [host, index.rows, mode, query, ruleId]);
+  ), [affectedOnly,affectedPolicies,affectedRows,host,index.rows,mode,query,ruleId,ruleTargets]);
   const rows = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   const modeOptions = Object.entries(domainModes).map(([value, label]) => ({ value, label }));
   const resetPage = (callback: () => void) => { callback(); setPage(1); };
@@ -104,12 +122,13 @@ export function DomainView({ base, plan, readOnly, save, onDirty }: {
         onChange={(value) => resetPage(() => setMode(value))} />
       <Select aria-label="引用规则筛选" value={ruleId} disabled={Boolean(draft)} options={[{ value: "", label: "全部规则" }, ...index.choices.map((item) => ({ value: item.id, label: item.name }))]}
         onChange={(value) => resetPage(() => setRuleId(value))} />
-      <Button disabled={Boolean(draft)||!(query||mode||ruleId)} onClick={()=>{setQuery("");setMode("");setRuleId("");setPage(1);}}>清空筛选</Button>
+      {affectedRows.size+affectedPolicies.size>0&&<Button className={affectedOnly?"domain-view-impact-active":""} icon={<WarningFilled/>} disabled={Boolean(draft)} type={affectedOnly?"primary":"default"} danger={affectedOnly} onClick={()=>resetPage(()=>setAffectedOnly(value=>!value))}>受影响</Button>}
+      <Button disabled={Boolean(draft)||!(query||mode||ruleId||affectedOnly)} onClick={()=>{setQuery("");setMode("");setRuleId("");setAffectedOnly(false);setPage(1);}}>清空筛选</Button>
       {!readOnly && <Button type="primary" icon={<PlusOutlined />} disabled={Boolean(draft)} onClick={() => start()}>添加域名</Button>}
     </div>
     <div className="domain-view-scroll"><table><thead><tr><th>域名</th><th>匹配模式</th><th>引用规则</th><th>操作</th></tr></thead><tbody>
       {draft?.before === undefined && draft && editor()}
-      {rows.map((row) => draft?.before && lineKey(draft.before) === lineKey(row) ? editor(lineKey(row)) : <tr key={lineKey(row)}><td data-label="域名"><code>{row.domain}</code>{matchesHost(row, host) && <Tag color="green">匹配</Tag>}</td>
+      {rows.map((row) => draft?.before && lineKey(draft.before) === lineKey(row) ? editor(lineKey(row)) : <tr key={lineKey(row)} className={isAffected(row)?"domain-view-affected":""}><td data-label="域名"><code>{row.domain}</code>{matchesHost(row, host) && <Tag color="green">匹配</Tag>}{isAffected(row)&&<Tag icon={<WarningFilled/>} color="warning">节点变化</Tag>}</td>
         <td data-label="匹配模式"><Tag>{domainModes[row.type] || row.type}</Tag></td><td data-label="引用规则"><b>{row.ruleName}</b><Text type="secondary">{row.inherited ? row.external ? "继承外部规则" : "继承公共规则" : row.external ? "外部规则" : "当前方案"}</Text></td>
         <td data-label="操作">{readOnly ? <Text type="secondary">只读</Text> : <Button type="link" icon={<EditOutlined />} disabled={Boolean(draft)} onClick={() => start(row)}>编辑</Button>}</td></tr>)}
       {!rows.length && !draft && <tr><td colSpan={4}><div className="domain-view-empty">没有匹配的域名条件</div></td></tr>}

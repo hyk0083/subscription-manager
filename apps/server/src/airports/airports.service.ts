@@ -196,7 +196,13 @@ export class AirportsService {
           `机场订阅节点数量异常：现有 ${activeNodeCount} 个，本次仅 ${uniqueNodeCount} 个；已保留原节点`,
         );
       const imported = await this.nodes.upsertAirportNodes(id, parsed.nodes);
-      await this.deviceSync?.refreshForAirport(id);
+      let pending: string | null = null;
+      try {
+        await this.deviceSync?.refreshForAirport(id);
+      } catch (error) {
+        if (!(error instanceof ConflictException) || !error.message.startsWith("节点发生变化")) throw error;
+        pending = error.message;
+      }
       const info = this.traffic(response.headers["subscription-userinfo"]);
       await this.prisma.airport.update({
         where: { id },
@@ -204,7 +210,7 @@ export class AirportsService {
           status: AirportStatus.ACTIVE,
           lastSyncAt: new Date(),
           lastSyncStatus: AirportSyncStatus.SUCCESS,
-          lastSyncError: null,
+          lastSyncError: pending,
           ...info,
         },
       });
@@ -213,6 +219,7 @@ export class AirportsService {
           airportId: id,
           status: AirportSyncStatus.SUCCESS,
           startedAt,
+          ...(pending ? { message: pending } : {}),
           nodeCount: imported.nodeCount,
           skippedCount: parsed.skipped + imported.skippedDuplicates,
         },

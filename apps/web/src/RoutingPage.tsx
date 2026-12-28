@@ -5,13 +5,14 @@ import { MigrationAssistant } from "./MigrationAssistant";
 import { savePlanImport, omitResolved } from "./save-plan-import";
 import { useEffect, useState, useMemo, type ReactNode } from "react";
 import { Alert, Button, Dropdown, Empty, Input, List, Modal, Select, Spin, Switch, Table, Tabs, Tag, Tooltip, message } from "antd";
-import { ApartmentOutlined, AppleFilled, ArrowLeftOutlined, ArrowDownOutlined, ArrowUpOutlined, CheckCircleFilled, CloudOutlined, CopyOutlined, DatabaseOutlined, DeleteOutlined, DesktopOutlined, EyeOutlined, GlobalOutlined, GoogleOutlined, HistoryOutlined, HomeOutlined, LinkOutlined, MobileOutlined, MoreOutlined, PlayCircleFilled, PlusOutlined, ReloadOutlined, RightOutlined, RobotOutlined, SearchOutlined, SendOutlined, SettingOutlined, SwapOutlined, ThunderboltFilled, YoutubeFilled } from "@ant-design/icons";
+import { ApartmentOutlined, AppleFilled, ArrowLeftOutlined, ArrowDownOutlined, ArrowUpOutlined, CheckCircleFilled, CloudOutlined, CopyOutlined, DatabaseOutlined, DeleteOutlined, DesktopOutlined, EyeOutlined, GlobalOutlined, GoogleOutlined, HistoryOutlined, HomeOutlined, LinkOutlined, MobileOutlined, MoreOutlined, PlayCircleFilled, PlusOutlined, ReloadOutlined, RightOutlined, RobotOutlined, SearchOutlined, SendOutlined, SettingOutlined, SwapOutlined, ThunderboltFilled, WarningFilled, YoutubeFilled } from "@ant-design/icons";
 import type { Action, BasePlan, Link, Override, Plan, Preview, RequestFn, Rule, Workspace } from "./routing-types";
+import type { NodeImpact } from "./NodeChanges";
 import { RuleEditor } from "./RuleEditor";
 import { PlanLinks } from "./PlanLinks";
 import "./routing.css";
 
-type Props = {isAdmin:boolean; request:RequestFn; onChanged:()=>void; legacy?:ReactNode; renderSettings?:(id:string,done:()=>void,plan:{id:string;userId:string})=>ReactNode};
+type Props = {isAdmin:boolean; request:RequestFn; onChanged:()=>void; publishedReview?:number; impacts?:NodeImpact[]; legacy?:ReactNode; renderSettings?:(id:string,done:()=>void,plan:{id:string;userId:string})=>ReactNode};
 type HistoryItem={id:string;createdAt:string;count:number};
 type Group={id:string; value:Override; base?:Rule; name:string;enabled:boolean;action:Action;state:string;size:number};
 type Tab="groups"|"domains"|"policies"|"links"|"settings";
@@ -82,7 +83,7 @@ const linkSet=(w:Workspace,plan:Plan|undefined,base?:BasePlan)=> {
 };
 function rowKeyHandler(f:()=>void){return (e:React.KeyboardEvent)=>{if(e.key==="Enter"&&e.target===e.currentTarget)f()}}
 
-export function RoutingPage({request,isAdmin,onChanged,legacy}:Props){
+export function RoutingPage({request,isAdmin,onChanged,publishedReview,impacts=[],legacy}:Props){
  const [w,setW]=useState<Workspace>();
  const [selected,setSelected]=useState("");
  const [tab,setTab]=useState<Tab>("groups");
@@ -112,6 +113,20 @@ export function RoutingPage({request,isAdmin,onChanged,legacy}:Props){
  const base=selectedBase||w?.bases.find(b=>b.id===plan?.baseId)||w?.bases[0];
  const master=Boolean(selectedBase),readOnly=master&&!isAdmin;
  const groups=useMemo(()=>base?rowsOf(base,plan):[],[base,plan]);
+ const planImpacts=useMemo(()=>{
+   if(plan)return impacts.filter(item=>item.planId===plan.id);
+   if(selectedBase&&w){
+     const childIds=new Set(w.plans.filter(item=>item.baseId===selectedBase.id).map(item=>item.id));
+     return impacts.filter(item=>childIds.has(item.planId));
+   }
+   return [];
+ },[impacts,plan,selectedBase,w]);
+ const affectedPolicies=useMemo(()=>new Set(planImpacts.flatMap(item=>[
+   ...item.groups.map(group=>group.name),...item.rules.map(rule=>rule.policy),...item.removed,
+ ])),[planImpacts]);
+ const affectedGroup=(group:Group)=>affectedPolicies.has(group.name)
+   || Boolean(group.action.policy&&affectedPolicies.has(group.action.policy))
+   || Boolean(group.action.members?.some(member=>affectedPolicies.has(member)));
  const devices=useMemo(()=>w?linkSet(w,plan,selectedBase):[],[w,plan,selectedBase]);
  const assigned=w?.devices.filter(d=>d.planId===plan?.id)||[];
  const clear=()=>{setDirty(false);setQuery("");setFilter("all");setPreview(undefined);setLookup("");setEditing(undefined);window.scrollTo(0,0)};
@@ -121,7 +136,7 @@ export function RoutingPage({request,isAdmin,onChanged,legacy}:Props){
      const stored=JSON.parse(localStorage.getItem(`routing-collapsed:${next.actorId}`)||"[]");
      if(Array.isArray(stored))setCollapsed(new Set(stored.filter(id=>next.bases.some(base=>base.id===id))));
    } catch {setCollapsed(new Set())}}catch(e){setError((e as Error).message)}};
- useEffect(()=>{void load()},[]);
+ useEffect(()=>{if(!dirty)void load()},[publishedReview]);
  useEffect(()=>{setName(plan?.name||base?.name||"基础规则");setFallback(plan?plan.fallback??null:base?.fallback??null);setPendingBaseId(plan?.baseId)},[selected,plan,base,tab]);
  const change=async(path:string,method:string,body:object,done:(next:Workspace)=>void)=>{
    if(!w||saving)return;
@@ -169,13 +184,15 @@ export function RoutingPage({request,isAdmin,onChanged,legacy}:Props){
    })};
  const removeBase=(target:BasePlan)=>confirm.confirm({title:`删除基础规则「${target.name}」？`,content:"只允许删除没有子规则的非默认基础规则。",okText:"删除",okButtonProps:{danger:true},onOk:()=>change(`/bases/${target.id}`,"DELETE",{},next=>{open();message.success("已删除基础规则")})});
  const q=query.trim().toLowerCase();
+ const impactedPlanIds=new Set(impacts.map(item=>item.planId));
  const matchingBases=w.bases.flatMap(item=>{
-   const children=w.plans.filter(plan=>plan.baseId===item.id);
+   const allChildren=w.plans.filter(plan=>plan.baseId===item.id);
+   const children=filter==="affected"?allChildren.filter(plan=>impactedPlanIds.has(plan.id)):allChildren;
    const baseHit=item.name.toLowerCase().includes(q);
    const matchingChildren=children.filter(plan=>[plan.username,plan.name].some(value=>value.toLowerCase().includes(q)));
    if(q&&!baseHit&&!matchingChildren.length)return [];
    if(filter==="base"&&!baseHit&&q)return [];
-   if(filter==="child"&&!children.length)return [];
+   if((filter==="child"||filter==="affected")&&!children.length)return [];
    return [{base:item,children:q&&!baseHit?matchingChildren:children}];
  });
  const matchingCount=matchingBases.reduce((count,item)=>count+1+(filter==="base"?0:item.children.length),0);
@@ -211,7 +228,7 @@ export function RoutingPage({request,isAdmin,onChanged,legacy}:Props){
  const previewLink=async(id:string)=>{
    setLoading(true);try{setPreview(await request<Preview>("/routing/preview/"+id))}catch(e){message.error((e as Error).message)}finally{setLoading(false)}
  };
- const matches=(g:Group)=>(filter==="all"||filter===g.state)&&(!q||g.name.toLowerCase().includes(q)||[...(g.base?.flows||[]),...(g.value.flows||[])].some(f=>f.domain.toLowerCase().includes(q)));
+ const matches=(g:Group)=>(filter==="all"||filter===g.state||(filter==="affected"&&affectedGroup(g)))&&(!q||g.name.toLowerCase().includes(q)||[...(g.base?.flows||[]),...(g.value.flows||[])].some(f=>f.domain.toLowerCase().includes(q)));
  const back=()=>{if(editing){if(dirty&&!window.confirm("放弃当前未保存的修改？"))return;setDirty(false);setEditing(undefined);setError("");window.scrollTo(0,0)}else open()};
  return <div className="rule-ui">
    {holder}
@@ -238,7 +255,7 @@ export function RoutingPage({request,isAdmin,onChanged,legacy}:Props){
             {allExpanded?"全部折叠":"全部展开"}
           </Button>}
         <Input prefix={<SearchOutlined/>} placeholder="搜索基础规则、子规则或用户" allowClear value={query} onChange={e=>setQuery(e.target.value)}/>
-        <Select aria-label="筛选规则" value={filter} onChange={setFilter} options={[{value:"all",label:"全部规则"},{value:"base",label:"仅基础规则"},{value:"child",label:"含子规则"}]}/>
+        <Select aria-label="筛选规则" value={filter} onChange={setFilter} options={[{value:"all",label:"全部规则"},{value:"affected",label:`受节点变化影响（${impactedPlanIds.size}）`},{value:"base",label:"仅基础规则"},{value:"child",label:"含子规则"}]}/>
       </SpaceBox>
     </div>
     <div className="rp-scroll"><table className="rp-table rp-plans"><thead><tr><th>规则名称</th><th>所属用户</th><th>继承自</th><th>分流规则</th><th>订阅链接</th><th>操作</th></tr></thead>
@@ -246,6 +263,7 @@ export function RoutingPage({request,isAdmin,onChanged,legacy}:Props){
       const expanded=Boolean(q)||!collapsed.has(baseRow.id),childRows=expanded&&filter!=="base"?children:[];
       const baseChildren=w.plans.filter(item=>item.baseId===baseRow.id);
       const baseLinks=w.devices.filter(device=>baseChildren.some(child=>child.id===device.planId));
+      const baseImpact=impacts.filter(item=>baseChildren.some(child=>child.id===item.planId));
       const canCollapse=filter!=="base" && !q && baseChildren.length>0;
       const rows=[<tr key={baseRow.id} className="rp-primary" onClick={()=>open(baseRow.id)} tabIndex={0} onKeyDown={rowKeyHandler(()=>open(baseRow.id))}>
        <td><div className="rp-entry">
@@ -255,7 +273,7 @@ export function RoutingPage({request,isAdmin,onChanged,legacy}:Props){
            onClick={event=>{event.stopPropagation();toggleBase(baseRow.id)}}/>
            :<span className="rp-arrow-space" />}
          <Tile master name={baseRow.name}/><div>
-           <button>{baseRow.name}</button>
+           <button>{baseRow.name}</button>{baseImpact.length>0&&<Tooltip title={`${baseImpact.length} 个客户端受到节点变化影响`}><WarningFilled className="rp-impact-icon" aria-label="包含受节点变化影响的子规则"/></Tooltip>}
            <Tag color="blue">{baseRow.id==="master"?"默认":"基础"}</Tag>
            <small>{baseChildren.length} 条子规则</small>
          </div>
@@ -273,8 +291,8 @@ export function RoutingPage({request,isAdmin,onChanged,legacy}:Props){
            if(key==="delete")void removeBase(baseRow);
          }}}><Button type="text" aria-label={baseRow.name+" 更多操作"} icon={<MoreOutlined/>}/></Dropdown>
        </SpaceBox></td></tr>];
-      return rows.concat(childRows.map((child,i)=>{const links=w.devices.filter(device=>device.planId===child.id);return <tr key={child.id} className={i===childRows.length-1?"rp-end":""} onClick={()=>open(child.id)} tabIndex={0} onKeyDown={rowKeyHandler(()=>open(child.id))}>
-       <td><div className="rp-entry rp-indent"><Tile plan name={child.name}/><div><button>{child.name}</button><small>{child.rules.length} 条自定义分流规则</small></div></div></td>
+      return rows.concat(childRows.map((child,i)=>{const links=w.devices.filter(device=>device.planId===child.id),childImpact=impacts.filter(item=>item.planId===child.id);return <tr key={child.id} className={(i===childRows.length-1?"rp-end ":"")+(childImpact.length?"rp-affected":"")} onClick={()=>open(child.id)} tabIndex={0} onKeyDown={rowKeyHandler(()=>open(child.id))}>
+       <td><div className="rp-entry rp-indent"><Tile plan name={child.name}/><div><button>{child.name}</button>{childImpact.length>0&&<Tooltip title={`${childImpact.length} 个客户端受到节点变化影响`}><WarningFilled className="rp-impact-icon" aria-label="受到节点变化影响"/></Tooltip>}<small>{child.rules.length} 条自定义分流规则</small></div></div></td>
        <td><span className="rp-owner">{child.username.slice(0,1).toUpperCase()}</span>{child.username}</td><td>{baseRow.name}</td><td>{rowsOf(baseRow,child).length} 个</td>
        <td><button className="rp-link" onClick={event=>{event.stopPropagation();open(child.id,"links")}}><LinkOutlined/> {links.length} 条</button></td>
        <td><button className="rp-link" onClick={event=>{event.stopPropagation();open(child.id,"links")}}>订阅链接<RightOutlined/></button></td></tr>}));
@@ -284,26 +302,30 @@ export function RoutingPage({request,isAdmin,onChanged,legacy}:Props){
      peers={own.filter(r=>r.id!==editing.id).map(r=>({...r,name:r.name||base?.rules.find(c=>c.id===r.id)?.name}))} workspace={{...w,common:base?.rules||[],fallback:base?.fallback??null}} devices={devices} request={request} onDirty={setDirty} onClose={back} onSave={rule=>void updateGroup(rule)} />
    :<>
     <Tabs activeKey={tab} onChange={k=>{if(dirty&&!window.confirm("放弃当前行的修改？"))return;clear();setTab(k as Tab)}} items={[{key:"groups",label:"分流规则"},{key:"domains",label:"域名视图"},{key:"policies",label:"策略组"},...(!master?[{key:"links",label:"订阅链接"}]:[]),{key:"settings",label:"基础设置"}]}/>
-    {tab==="domains"&&base&&<DomainView key={selected} base={base} plan={plan} readOnly={readOnly} onDirty={setDirty}
+    {tab==="domains"&&base&&<DomainView key={selected} base={base} plan={plan} impacts={planImpacts} readOnly={readOnly} onDirty={setDirty}
       save={async rules=>{
         if(readOnly)throw new Error("基础规则只读");
         const target=plan??base;
         const next=await savePlanImport(request,w,target,rules,"");
         setW(next);setError("");onChanged();
       }}/>}
-    {tab==="policies"&&<PolicyManager {...policyProps}/>}
+    {tab==="policies"&&<PolicyManager {...policyProps} affected={affectedPolicies}/>}
     {tab==="groups"&&<>
      {readOnly&&<Alert className="rp-alert" showIcon type="info" message="基础规则只读。请在自己的子规则中修改继承的分流规则。"/>}
      <section className="rp-panel">
        <div className="rp-tools"><h2>分流规则 <span>{groups.length}</span></h2><SpaceBox><Input value={query} allowClear prefix={<SearchOutlined/>} onChange={e=>setQuery(e.target.value)} placeholder="搜索规则或匹配内容"/>
-       {!master&&<Select aria-label="规则状态" value={filter} onChange={setFilter} options={["全部状态","继承","已修改","新增","已停用"].map((v,i)=>({value:i?v:"all",label:v}))}/>}</SpaceBox></div>
+       <Select aria-label="规则状态" value={filter} onChange={setFilter} options={[
+         {value:"all",label:"全部状态"},...(planImpacts.length?[{value:"affected",label:`受节点变化影响（${groups.filter(affectedGroup).length}）`}]:[]),
+         ...(!master?["继承","已修改","新增","已停用"].map(value=>({value,label:value})):[]),
+       ]}/></SpaceBox></div>
        <div className="rp-scroll"><table className="rp-table"><thead><tr>{["规则名称","处理方式","匹配条目","目标策略","状态","启用","操作"].map(n=><th key={n}>{n}</th>)}</tr></thead>
        <tbody>{groups.filter(matches).map(g=>{
         const s=groupStats(g,devices),i=groups.indexOf(g);
         const target=g.action.type==="policy"?availableGroups.find(t=>t.name===g.action.policy):undefined;
         const fixed=s.method==="指定节点"?g.action.members?.[0]:g.action.type==="policy"&&!target?g.action.policy:undefined;
-        return <tr key={g.id} onClick={()=>launch(g)} tabIndex={0} onKeyDown={e=>{if(e.target===e.currentTarget)rowKeyHandler(()=>launch(g))(e)}}>
-        <td><div className="rp-entry"><Tile name={g.name}/><button>{g.name}</button></div></td><td>{target?"指定策略组":fixed?"指定节点":s.method}</td><td>{g.size}</td><td>{target?<Button className="rp-target" size="small" type="text" onClick={e=>{e.stopPropagation();setInspected(target)}}>
+        const impacted=affectedGroup(g);
+        return <tr key={g.id} className={impacted?"rp-affected":""} onClick={()=>launch(g)} tabIndex={0} onKeyDown={e=>{if(e.target===e.currentTarget)rowKeyHandler(()=>launch(g))(e)}}>
+        <td><div className="rp-entry"><Tile name={g.name}/><button>{g.name}</button>{impacted&&<Tooltip title="引用的策略组或节点发生变化，请确认"><WarningFilled className="rp-impact-icon" aria-label="受到节点变化影响"/></Tooltip>}</div></td><td>{target?"指定策略组":fixed?"指定节点":s.method}</td><td>{g.size}</td><td>{target?<Button className="rp-target" size="small" type="text" onClick={e=>{e.stopPropagation();setInspected(target)}}>
           <Tag color={target.ownerId?"purple":"blue"}>{target.ownerId?(target.ownerId===w.actorId?"我的组":"个人组"):"公共组"}</Tag>{target.name}
           {target.ownerId===w.actorId||(!target.ownerId&&isAdmin)?<SettingOutlined/>:<EyeOutlined/>}
         </Button>:fixed||(["DIRECT","REJECT"].includes(g.action.type)?g.action.type:"规则内策略 · "+s.count+" 个节点")}</td>

@@ -4,6 +4,7 @@ import { PrismaService } from "../prisma.service";
 import { SecretCryptoService } from "../security/secret-crypto.service";
 import { RoutingService } from "./routing.service";
 import { replaceAirport, validateAirportGroup } from "./replace-airport";
+import { templateImpact } from "./template-impact";
 import { validateDeviceTemplate } from "./device-profile-renderer";
 
 type Binding = { airportId: string; group: string };
@@ -50,9 +51,9 @@ export async function validateSources(
 export class DeviceSyncService {
   constructor(private readonly db: PrismaService, private readonly crypto: SecretCryptoService, @Optional() private readonly routing?: RoutingService) {}
 
-  private async airportNodes(airportId:string) {
+  async airportNodes(airportId:string) {
     const rows = await this.db.proxyNode.findMany({
-      where: { airportId, status: "ACTIVE", sourceType: "AIRPORT" },
+      where: { airportId, status: { in: ["ACTIVE", "RETAINED"] }, sourceType: "AIRPORT" },
       select: { name: true, server: true, port: true, protocol: true, configCiphertext: true },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     });
@@ -75,7 +76,7 @@ export class DeviceSyncService {
     return next;
   }
 
-  async refreshForAirport(airportId: string) {
+  async refreshForAirport(airportId: string, replacements?: Record<string, string>) {
     const profiles = await this.db.deviceProfile.findMany({
       where: { sourceGroups: { not: Prisma.DbNull } },
       select: { id: true, updatedAt: true, planId:true, userId:true, token:true, client: true, enableVless:true, sourceGroups: true, templateCiphertext: true },
@@ -89,23 +90,28 @@ export class DeviceSyncService {
     const updates = [];
     for (const {profile,group} of targets) {
       const original = this.crypto.decrypt(profile.templateCiphertext);
+      const impact = templateImpact(profile.client, original, group, nodes, profile.enableVless);
+      if (replacements === undefined && (impact.removed.length || impact.added.length))
+        throw new ConflictException("节点发生变化，请在节点资源池确认后更新配置");
       let next: string;
       try {
-        next = replaceAirport(profile.client, original, group, nodes, profile.enableVless);
+        next = replaceAirport(profile.client, original, group, nodes, profile.enableVless, replacements);
         if (next === original) continue;
         validateDeviceTemplate(profile.client, next);
         if (this.routing) await this.routing.download(profile,next);
-      } catch {
-        throw new ConflictException("客户端转换失败，保留原设备配置：" + profile.client);
+      } catch (error) {
+        const reason = error instanceof BadRequestException && error.message.startsWith("更新会使策略组") ? error.message : "请检查策略组成员及规则引用";
+        throw new ConflictException(`客户端转换失败，保留原设备配置：${profile.client}；${reason}`);
       }
       updates.push({id: profile.id, updatedAt: profile.updatedAt, templateCiphertext: this.crypto.encrypt(next)});
     }
     if (!updates.length) return;
     // Commit all device conversions together. A concurrent edit invalidates the batch.
-    await this.db.$transaction(updates.map(({ id, updatedAt, templateCiphertext }) =>
+    const writes = updates.map(({ id, updatedAt, templateCiphertext }) =>
       this.db.deviceProfile.update({
         where: { id, updatedAt }, data: { templateCiphertext }, select: { id: true },
-      }),
-    ));
+      }));
+    if (typeof this.db.$transaction === "function") await this.db.$transaction(writes);
+    else await Promise.all(writes);
   }
 }

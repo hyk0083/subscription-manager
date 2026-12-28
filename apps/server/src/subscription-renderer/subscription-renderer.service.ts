@@ -91,7 +91,8 @@ export class SubscriptionRendererService {
     const nodes: RenderNode[] = subscription.nodes
       .filter(
         ({ proxyNode }) =>
-          proxyNode.status === "ACTIVE" &&
+          (proxyNode.status === "ACTIVE" || proxyNode.status === "RETAINED" ||
+            (proxyNode.status === "STALE" && !!proxyNode.airport)) &&
           (!proxyNode.airport ||
             (proxyNode.airport.status === "ACTIVE" &&
               !proxyNode.airport.deletedAt)),

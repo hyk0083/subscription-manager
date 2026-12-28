@@ -1,3 +1,4 @@
+import { NodeChangesController } from "./device-profiles/node-changes";
 import { RoutingService } from "./device-profiles/routing.service";
 import { RoutingController } from "./device-profiles/routing.controller";
 import { DeviceSyncService } from "./device-profiles/device-sync.service";
@@ -51,6 +52,7 @@ import { DeviceCatalogService } from "./device-profiles/device-catalog.service";
     ProxyNodesController,
     RuleSetsController,
     RoutingController,
+    NodeChangesController,
     DeviceProfilesController,
   ],
   providers: [

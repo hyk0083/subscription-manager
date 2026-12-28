@@ -35,12 +35,23 @@ const normalizeNodes = (input: Record<string, unknown>[], surge: boolean, enable
   return nodes;
 };
 
-const updateReferences = (members: string[], oldNames: string[], newNames: string[]) => {
+export const eligibleAirportNodeNames = (
+  client: DeviceClient, input: Record<string, unknown>[], enableVless = client === DeviceClient.SURGE_MAC,
+) => normalizeNodes(input, surgeClients.has(client), enableVless).map((node) => node.name);
+
+const updateReferences = (
+  members: string[], oldNames: string[], newNames: string[], replacements = new Map<string, string>(),
+  groupName = "",
+) => {
   const old = new Set(oldNames), current = members.filter((name) => old.has(name));
   if (!current.length) return members;
   if (current.length !== oldNames.length) {
-    const kept = members.filter((name) => !old.has(name) || newNames.includes(name));
-    if (!kept.some(name => !name.includes("="))) fail("更新会使其他策略组失去所有节点");
+    const kept = members.flatMap((name) => {
+      if (!old.has(name) || newNames.includes(name)) return [name];
+      return replacements.has(name) ? [replacements.get(name)!] : [];
+    }).filter((name, index, values) => values.indexOf(name) === index);
+    if (!kept.some(name => !name.includes("=")))
+      fail(`更新会使策略组「${groupName || "未命名"}」失去所有节点`);
     return kept;
   }
   const first = members.findIndex((name) => old.has(name));
@@ -136,32 +147,50 @@ export const validateAirportGroup = (client: DeviceClient, template: string, gro
 
 export const replaceAirport = (
   client: DeviceClient, template: string, groupName: string, inputNodes: Record<string, unknown>[], enableVless = client === DeviceClient.SURGE_MAC,
+  requestedReplacements: Record<string, string> = {},
 ) => {
   if (!groupName.trim() || invalidText(groupName)) fail("机场策略组名称无效");
   const surge = surgeClients.has(client), nodes = normalizeNodes(inputNodes, surge, enableVless);
   const newNames = nodes.map((node) => node.name);
   if (!surge) {
     const { doc, proxies, groups, group, oldNames } = yamlState(template, groupName);
+    const removed = new Set(oldNames.filter((name) => !newNames.includes(name)));
+    const replacements = new Map(Object.entries(requestedReplacements).flatMap(([from, to]) => {
+      if (!removed.has(from)) return [];
+      if (to !== from && !newNames.includes(to)) fail("节点替换映射无效");
+      return [[from, to] as const];
+    }));
+    const retained = new Set([...replacements].filter(([from, to]) => from === to).map(([from]) => from));
+    const outputNames = [...newNames, ...oldNames.filter((name) => retained.has(name))];
     const old = new Set(oldNames);
     const protectedNames = new Set([...proxies.filter((node) => !old.has(text(node.name))).map((node) => text(node.name)),
       ...groups.map((item) => text(item.name))]);
     if (newNames.some((name) => protectedNames.has(name))) fail("机场节点名称与现有配置冲突");
-    doc.proxies = [...proxies.filter((node) => !old.has(text(node.name))), ...nodes];
-    for (const item of groups) item.proxies = item === group ? [...newNames]
-      : updateReferences(item.proxies, oldNames, newNames);
+    doc.proxies = [...proxies.filter((node) => !old.has(text(node.name)) || retained.has(text(node.name))), ...nodes];
+    for (const item of groups) item.proxies = item === group ? [...outputNames]
+      : updateReferences(item.proxies, oldNames, outputNames, replacements, item.name);
     return stringify(doc, { lineWidth: 0 });
   }
   const { lines, proxy, groups, group, oldNames } = surgeState(template, groupName);
+  const removedNames = new Set(oldNames.filter((name) => !newNames.includes(name)));
+  const replacementMap = new Map(Object.entries(requestedReplacements).flatMap(([from, to]) => {
+    if (!removedNames.has(from)) return [];
+    if (to !== from && !newNames.includes(to)) fail("节点替换映射无效");
+    return [[from, to] as const];
+  }));
+  const retained = new Set([...replacementMap].filter(([from, to]) => from === to).map(([from]) => from));
+  const outputNames = [...newNames, ...oldNames.filter((name) => retained.has(name))];
   const old = new Set(oldNames);
   const protectedNames = new Set([...proxy.filter((item) => !old.has(item.name)).map((item) => item.name),
     ...groups.map((item) => item.name)]);
   if (newNames.some((name) => protectedNames.has(name))) fail("机场节点名称与现有配置冲突");
-  const remove = new Set(proxy.filter((item) => old.has(item.name)).map((item) => item.index));
+  const remove = new Set(proxy.filter((item) => old.has(item.name) && !retained.has(item.name)).map((item) => item.index));
   const insertAt = Math.min(...remove), replacements = new Map<number, string>();
   for (const item of groups) {
     const values = csv(item.value);
     if (item !== group && !values.slice(1).some(name => old.has(name))) continue;
-    const members = item === group ? newNames : updateReferences(values.slice(1), oldNames, newNames);
+    const members = item === group ? outputNames
+      : updateReferences(values.slice(1), oldNames, outputNames, replacementMap, item.name);
     replacements.set(item.index, quote(item.name) + " = " + [values[0], ...members].map(quote).join(", "));
   }
   const output: string[] = [];

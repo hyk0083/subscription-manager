@@ -2,6 +2,7 @@ import { BadRequestException } from "@nestjs/common";
 import { DeviceClient } from "@prisma/client";
 import { parse } from "yaml";
 import { replaceAirport, validateAirportGroup } from "./replace-airport";
+import { templateImpact } from "./template-impact";
 
 const fresh = (name: string, type = "anytls") => ({
   name, type, server: name + ".new", port: 8443, password: "new", sni: "sni.example",
@@ -91,6 +92,50 @@ it("rejects missing, nested, empty, duplicate and colliding inputs", () => {
 it("preserves the old snapshot when a partial group would become empty", () => {
   expect(() => replaceAirport(DeviceClient.OPENCLASH, yamlTemplate.replace("[A, Private]", "[A]"), "Source", [fresh("B")])).toThrow();
   expect(() => replaceAirport(DeviceClient.SURGE_MAC, surgeTemplate.replace("Partial = select, A, Private", "Partial = fallback, A, interval=60"), "Source", [fresh("B")])).toThrow();
+});
+
+it("reports removed nodes and directly or indirectly affected YAML groups", () => {
+  const template = yamlTemplate.replace("  - { name: Partial, type: select, proxies: [A, Private] }", [
+    "  - { name: Partial, type: select, proxies: [A] }",
+    "  - { name: Parent, type: select, proxies: [Partial, DIRECT] }",
+  ].join("\n"));
+  expect(templateImpact(DeviceClient.OPENCLASH, template, "Source", [fresh("B"), fresh("C")]))
+    .toEqual({ removed: ["A"], added: ["C"], groups: [
+      { name: "All", missing: ["A"] }, { name: "Partial", missing: ["A"], atRisk:true },
+      { name: "Parent", missing: ["Partial"] },
+    ] });
+});
+
+it("reports Surge impact and repairs an explicitly mapped removed node", () => {
+  const impacted = surgeTemplate.replace("Partial = select, A, Private", [
+    "Partial = fallback, A, interval=60", "Parent = select, Partial, DIRECT",
+  ].join("\n"));
+  expect(templateImpact(DeviceClient.SURGE_MAC, impacted, "Source", [fresh("B"), fresh("C")]))
+    .toEqual({ removed: ["A"], added: ["C"], groups: [
+      { name: "All", missing: ["A"] }, { name: "Partial", missing: ["A"], atRisk:true },
+      { name: "Parent", missing: ["Partial"] },
+    ] });
+  const repaired = replaceAirport(
+    DeviceClient.SURGE_MAC, impacted, "Source", [fresh("B"), fresh("C")], true, { A: "C" },
+  );
+  expect(repaired).toContain("Partial = fallback, C, interval=60");
+  expect(repaired).toContain("Parent = select, Partial, DIRECT");
+  expect(replaceAirport(
+    DeviceClient.SURGE_MAC, impacted.replace("A, interval=60", "A, C, interval=60"),
+    "Source", [fresh("B"), fresh("C")], true, { A: "C" },
+  )).toContain("Partial = fallback, C, interval=60");
+  expect(() => replaceAirport(
+    DeviceClient.SURGE_MAC, impacted, "Source", [fresh("B"), fresh("C")], true, { A: "Private" },
+  )).toThrow("节点替换映射无效");
+});
+
+it("retains an explicitly kept old node and its source membership", () => {
+  const result = parse(replaceAirport(
+    DeviceClient.OPENCLASH, yamlTemplate, "Source", [fresh("B"), fresh("C")], false, { A: "A" },
+  ));
+  expect(result.proxies.map((node: any) => node.name)).toEqual(["Private", "A", "B", "C"]);
+  expect(result["proxy-groups"].find((group: any) => group.name === "Source").proxies)
+    .toEqual(["B", "C", "A"]);
 });
 
 it("maps supported VLESS Vision to Surge Mac and keeps older iOS safe",()=>{
